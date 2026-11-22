@@ -22,12 +22,16 @@ const bundledTmuxName = "tmux.exe"
 // on every command. Session names are already restricted to [A-Za-z0-9_-].
 func sessionTarget(name string) string { return name }
 
-// paneTarget is unused on Windows while extendedTmux is false.
+// paneTarget addresses the active pane of a session; psmux takes a bare name.
 func paneTarget(name string) string { return name + ":" }
 
-// extendedTmux is false until psmux support for capture-pane ranges, user
-// options and wait-for is verified; the Web UI hides export and notifications.
-const extendedTmux = false
+// exportHistory is false until psmux honors capture-pane ranges (-S/-E):
+// version 3.4.0 returns no history for them, so the Web UI hides export.
+const exportHistory = false
+
+// sessionNotify relies on session user options and wait-for, both verified on
+// psmux 3.4.0.
+const sessionNotify = true
 
 // The connector runs without a console; keep tmux helper calls from flashing windows.
 func hideConsole(command *exec.Cmd) {

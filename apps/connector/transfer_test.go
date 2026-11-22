@@ -220,7 +220,7 @@ func readExport(t *testing.T, session string, lines int) []byte {
 }
 
 func TestExportCapturesHistory(t *testing.T) {
-	if !extendedTmux {
+	if !exportHistory {
 		t.Skip("export is not offered on this platform")
 	}
 	isolatedTmux(t)

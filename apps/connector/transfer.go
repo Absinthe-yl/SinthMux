@@ -35,8 +35,11 @@ const (
 // show upload, export and notification controls only when advertised.
 func capabilities() []string {
 	result := []string{"device.info", "tmux.sessions.list", "tmux.sessions.manage", "terminal.stream", protocol.CapabilityFileUpload}
-	if extendedTmux {
-		result = append(result, protocol.CapabilityTerminalExport, protocol.CapabilitySessionNotify)
+	if exportHistory {
+		result = append(result, protocol.CapabilityTerminalExport)
+	}
+	if sessionNotify {
+		result = append(result, protocol.CapabilitySessionNotify)
 	}
 	return result
 }
@@ -348,7 +351,7 @@ func captureHistory(ctx context.Context, session string, lines int) ([]byte, err
 }
 
 func (t *transfers) beginExport(ctx context.Context, session string, request *protocol.TransferRequest) (*protocol.TransferResult, error) {
-	if !extendedTmux {
+	if !exportHistory {
 		return nil, transferFailure("unsupported_method", "terminal export is not supported on this device")
 	}
 	if request.Lines < 0 {

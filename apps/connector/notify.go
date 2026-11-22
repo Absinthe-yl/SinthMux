@@ -31,7 +31,7 @@ const (
 	notifyPoll    = 15 * time.Second
 )
 
-const notifySupported = extendedTmux
+const notifySupported = sessionNotify
 
 // encodeNotification stores "v1:<unix ms>:<color>:<base64url message>". The
 // colon separator and base64 keep tmux format characters (#, |) out of it.

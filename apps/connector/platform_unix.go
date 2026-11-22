@@ -18,9 +18,13 @@ func sessionTarget(name string) string { return "=" + name }
 // (capture-pane, set-option, send-keys) reject a bare "=name" and need "=name:".
 func paneTarget(name string) string { return "=" + name + ":" }
 
-// extendedTmux reports whether terminal export and session notifications are
-// offered; they rely on capture-pane ranges, user options and wait-for.
-const extendedTmux = true
+// exportHistory reports whether terminal export is offered; it relies on
+// capture-pane ranges, which real tmux supports.
+const exportHistory = true
+
+// sessionNotify reports whether session notifications are offered; they rely
+// on session user options and wait-for, which real tmux supports.
+const sessionNotify = true
 
 func hideConsole(*exec.Cmd) {}
 
