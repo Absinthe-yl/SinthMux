@@ -162,9 +162,14 @@ export default function TerminalView({ deviceId, deviceName, session, theme, cap
     let detachMobileInput = () => {};
     const composition = keepCompositionVisible(term, host.current);
     const connection = new TerminalConnection(deviceId, session, {
-      onState: (next) => { setConnection(next); if (next.kind !== "live") setTransfer(""); },
+      onState: (next) => {
+        setConnection(next);
+        if (next.kind === "live") {
+          setTransfer((current) => (current === "连接已断开，输入未发送" ? "" : current));
+        }
+      },
       onOutput: (data) => { term.write(data); composition.trackOutput(data); },
-      onReset: () => term.reset(),
+      onReset: () => { term.reset(); composition.reset(); },
       size: () => ({ cols: term.cols, rows: term.rows })
     }, request);
     connectionRef.current = connection;

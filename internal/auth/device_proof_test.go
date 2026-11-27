@@ -215,3 +215,59 @@ func mustDecode(t *testing.T, value string) []byte {
 	}
 	return decoded
 }
+
+func TestUnauthenticatedRenewDoesNotPolluteLoginRateLimit(t *testing.T) {
+	caCert, caKey, err := devicecert.NewAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := devicecert.LoadAuthority(caCert, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(nil, OAuthConfig{PublicURL: "http://127.0.0.1:5173"})
+	server.Authority = authority
+
+	key, err := devicecert.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrBytes, err := devicecert.Request(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrEncoded := base64.RawURLEncoding.EncodeToString(csrBytes)
+
+	// Spoofed unauthenticated proof requests with arbitrary device IDs must
+	// neither populate s.attempts nor s.renewAttempts.
+	for i := 0; i < 20; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/connectors/certificate", strings.NewReader(`{"csr":"`+csrEncoded+`"}`))
+		req.RemoteAddr = "198.51.100.10:1234"
+		req.Header.Set(devicecert.HeaderDeviceID, "spoof-target-device")
+		req.Header.Set(devicecert.HeaderProof, "invalid-proof")
+		rec := httptest.NewRecorder()
+		server.renewDeviceCertificate(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: status=%d want 401", i, rec.Code)
+		}
+	}
+	if !server.rateLimitRenew("spoof-target-device") {
+		t.Fatal("unauthenticated spoofed requests locked out legitimate device renewal bucket")
+	}
+	server.mu.Lock()
+	attemptsLen := len(server.attempts)
+	server.mu.Unlock()
+	if attemptsLen != 0 {
+		t.Fatalf("unauthenticated proof renewal polluted shared login attempts: len=%d", attemptsLen)
+	}
+}
+
+func TestAddMemberRejectsNegativeGithubID(t *testing.T) {
+	server := NewServer(nil, OAuthConfig{PublicURL: "http://127.0.0.1:5173"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/spaces/space1/members", strings.NewReader(`{"githubId":-1,"role":"viewer"}`))
+	rec := httptest.NewRecorder()
+	server.addMember(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("negative githubId status=%d want 400", rec.Code)
+	}
+}

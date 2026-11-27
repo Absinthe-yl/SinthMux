@@ -110,18 +110,46 @@ func (a *connectorConnection) streamEvent(envelope protocol.Envelope) {
 type Manager struct {
 	mu         sync.RWMutex
 	connectors map[string]*connectorConnection
+	revokedSeq map[string]uint64
 	Timeout    time.Duration
 }
 
 func NewManager() *Manager {
-	return &Manager{connectors: make(map[string]*connectorConnection), Timeout: 10 * time.Second}
+	return &Manager{connectors: make(map[string]*connectorConnection), revokedSeq: make(map[string]uint64), Timeout: 10 * time.Second}
+}
+
+// RevokeSeq returns a monotonically increasing sequence number that advances
+// whenever Revoke is called for id, allowing callers to detect revocations
+// that race with an in-progress handshake.
+func (m *Manager) RevokeSeq(id string) uint64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.revokedSeq[id]
 }
 
 func (m *Manager) Register(id string, conn *websocket.Conn) *connectorConnection {
+	return m.register(id, conn, false, 0, nil)
+}
+
+// RegisterIfNotRevoked registers conn only if Revoke has not been called for id
+// since expectedSeq. When non-nil, onConnect runs while Manager.mu is held so
+// external presence state (devices.Registry) stays atomic with connection ownership.
+func (m *Manager) RegisterIfNotRevoked(id string, conn *websocket.Conn, expectedSeq uint64, onConnect func()) *connectorConnection {
+	return m.register(id, conn, true, expectedSeq, onConnect)
+}
+
+func (m *Manager) register(id string, conn *websocket.Conn, checkSeq bool, expectedSeq uint64, onConnect func()) *connectorConnection {
 	newConnector := &connectorConnection{conn: conn, pending: make(map[string]chan rpcResult), streams: make(map[string]chan protocol.Envelope)}
 	m.mu.Lock()
+	if checkSeq && m.revokedSeq[id] != expectedSeq {
+		m.mu.Unlock()
+		return nil
+	}
 	old := m.connectors[id]
 	m.connectors[id] = newConnector
+	if onConnect != nil {
+		onConnect()
+	}
 	m.mu.Unlock()
 	if old != nil {
 		old.failAll(ErrOffline)
@@ -137,9 +165,22 @@ func (m *Manager) Online(id string) bool {
 }
 
 func (m *Manager) Revoke(id string) {
+	m.RevokeWith(id, nil)
+}
+
+// RevokeWith disconnects id, advances its revocation sequence, and runs
+// onDisconnect under Manager.mu so presence state cannot drift out of order.
+func (m *Manager) RevokeWith(id string, onDisconnect func()) {
 	m.mu.Lock()
+	if m.revokedSeq == nil {
+		m.revokedSeq = make(map[string]uint64)
+	}
+	m.revokedSeq[id]++
 	connector := m.connectors[id]
 	delete(m.connectors, id)
+	if onDisconnect != nil {
+		onDisconnect()
+	}
 	m.mu.Unlock()
 	if connector != nil {
 		connector.failAll(ErrOffline)
@@ -199,12 +240,19 @@ func (m *Manager) SendStream(ctx context.Context, deviceID, id string, envelope 
 // Unregister only removes the connection being closed, so an older connector cannot
 // mark a replacement connection offline.
 func (m *Manager) Unregister(id string, connector *connectorConnection) bool {
+	return m.UnregisterWith(id, connector, nil)
+}
+
+func (m *Manager) UnregisterWith(id string, connector *connectorConnection, onDisconnect func()) bool {
 	m.mu.Lock()
 	if m.connectors[id] != connector {
 		m.mu.Unlock()
 		return false
 	}
 	delete(m.connectors, id)
+	if onDisconnect != nil {
+		onDisconnect()
+	}
 	m.mu.Unlock()
 	connector.failAll(ErrOffline)
 	return true

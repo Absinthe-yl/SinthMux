@@ -8,29 +8,55 @@ import type { Terminal } from "@xterm/xterm";
 
 const HIDE = [0x1b, 0x5b, 0x3f, 0x32, 0x35, 0x6c];
 const SHOW = [0x1b, 0x5b, 0x3f, 0x32, 0x35, 0x68];
+const SEQ_LEN = HIDE.length;
 // Windows IMEs draw their own composition and candidate windows, so the
 // terminal's inline preedit would be a second copy at a different spot.
 const imeDrawsItself = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
 
-function contains(haystack: Uint8Array, needle: number[]): boolean {
-  outer: for (let i = 0; i + needle.length <= haystack.length; i++) {
+function lastIndexBytes(haystack: Uint8Array, needle: number[]): number {
+  outer: for (let i = haystack.length - needle.length; i >= 0; i--) {
     for (let j = 0; j < needle.length; j++) {
       if (haystack[i + j] !== needle[j]) continue outer;
     }
-    return true;
+    return i;
   }
-  return false;
+  return -1;
 }
 
-export function keepCompositionVisible(term: Terminal, host: HTMLElement): { trackOutput: (data: string | Uint8Array) => void; dispose: () => void } {
+export function keepCompositionVisible(term: Terminal, host: HTMLElement): { trackOutput: (data: string | Uint8Array) => void; reset: () => void; dispose: () => void } {
   let hidden = false;
   let frame = 0;
+  let tailBytes = new Uint8Array(0);
+  let tailText = "";
 
   const trackOutput = (data: string | Uint8Array) => {
-    const hid = typeof data === "string" ? data.includes("\x1b[?25l") : contains(data, HIDE);
-    const shown = typeof data === "string" ? data.includes("\x1b[?25h") : contains(data, SHOW);
-    if (hid) hidden = true;
-    if (shown) hidden = false;
+    if (typeof data === "string") {
+      const combined = tailText + data;
+      const lastHide = combined.lastIndexOf("\x1b[?25l");
+      const lastShow = combined.lastIndexOf("\x1b[?25h");
+      if (lastHide > lastShow) hidden = true;
+      else if (lastShow > lastHide) hidden = false;
+      tailText = combined.slice(-(SEQ_LEN - 1));
+      tailBytes = new Uint8Array(0);
+      return;
+    }
+    const combined = tailBytes.length > 0 ? new Uint8Array(tailBytes.length + data.length) : data;
+    if (tailBytes.length > 0) {
+      combined.set(tailBytes, 0);
+      combined.set(data, tailBytes.length);
+    }
+    const lastHide = lastIndexBytes(combined, HIDE);
+    const lastShow = lastIndexBytes(combined, SHOW);
+    if (lastHide > lastShow) hidden = true;
+    else if (lastShow > lastHide) hidden = false;
+    tailBytes = combined.slice(-Math.min(combined.length, SEQ_LEN - 1));
+    tailText = "";
+  };
+
+  const reset = () => {
+    hidden = false;
+    tailBytes = new Uint8Array(0);
+    tailText = "";
   };
 
   const anchor = () => {
@@ -74,6 +100,7 @@ export function keepCompositionVisible(term: Terminal, host: HTMLElement): { tra
   host.addEventListener("compositionend", onEnd, true);
   return {
     trackOutput,
+    reset,
     dispose: () => {
       cancelAnimationFrame(frame);
       frame = 0;

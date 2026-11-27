@@ -36,13 +36,17 @@ type Server struct {
 	mu              sync.Mutex
 	states          map[string]OAuthState
 	attempts        map[string][]time.Time
+	renewAttempts   map[string][]time.Time
 	nonces          map[string]time.Time
 	proxySecret     string // Set once at startup; never exposed to clients or logs.
 }
 
 type contextKey int
 
-const sessionKey contextKey = 1
+const (
+	sessionKey     contextKey = 1
+	deviceSpaceKey contextKey = 2
+)
 
 func NewServer(store *Store, oauth OAuthConfig) *Server {
 	if oauth.AuthorizeURL == "" {
@@ -54,7 +58,7 @@ func NewServer(store *Store, oauth OAuthConfig) *Server {
 	if oauth.UserURL == "" {
 		oauth.UserURL = "https://api.github.com/user"
 	}
-	return &Server{Store: store, OAuth: oauth, states: map[string]OAuthState{}, attempts: map[string][]time.Time{}, nonces: map[string]time.Time{}}
+	return &Server{Store: store, OAuth: oauth, states: map[string]OAuthState{}, attempts: map[string][]time.Time{}, renewAttempts: map[string][]time.Time{}, nonces: map[string]time.Time{}}
 }
 func (s *Server) BrokerEnabled() bool {
 	key, err := base64.RawURLEncoding.DecodeString(s.OAuth.BrokerPublicKey)
@@ -67,6 +71,11 @@ func (s *Server) GithubEnabled() bool {
 func FromContext(ctx context.Context) (Session, bool) {
 	s, ok := ctx.Value(sessionKey).(Session)
 	return s, ok
+}
+
+func DeviceSpaceFromContext(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(deviceSpaceKey).(string)
+	return id, ok && id != ""
 }
 
 func respond(w http.ResponseWriter, status int, value any) {
@@ -130,7 +139,7 @@ func (s *Server) Device(action string, next http.HandlerFunc) http.HandlerFunc {
 			respond(w, 401, map[string]string{"error": "login required"})
 			return
 		}
-		_, role, err := s.Store.DeviceRole(r.Context(), session.User.ID, chi.URLParam(r, "deviceId"))
+		spaceID, role, err := s.Store.DeviceRole(r.Context(), session.User.ID, chi.URLParam(r, "deviceId"))
 		if err != nil {
 			respond(w, 404, map[string]string{"error": "device not found"})
 			return
@@ -139,7 +148,7 @@ func (s *Server) Device(action string, next http.HandlerFunc) http.HandlerFunc {
 			respond(w, 403, map[string]string{"error": "permission denied"})
 			return
 		}
-		next(w, r)
+		next(w, r.WithContext(context.WithValue(r.Context(), deviceSpaceKey, spaceID)))
 	}
 }
 
@@ -201,6 +210,14 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) rateLimit(key string) bool {
+	return s.rateLimitBucket(s.attempts, key)
+}
+
+func (s *Server) rateLimitRenew(deviceID string) bool {
+	return s.rateLimitBucket(s.renewAttempts, "renew:"+deviceID)
+}
+
+func (s *Server) rateLimitBucket(bucket map[string][]time.Time, key string) bool {
 	// Only a remote address is reduced to its IP; keys such as "renew:<id>"
 	// would otherwise split into one bucket shared by every device.
 	if host, _, err := net.SplitHostPort(key); err == nil && net.ParseIP(host) != nil {
@@ -209,27 +226,27 @@ func (s *Server) rateLimit(key string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	if len(s.attempts) > 10000 {
-		for address, times := range s.attempts {
+	if len(bucket) > 10000 {
+		for address, times := range bucket {
 			if len(times) == 0 || now.Sub(times[len(times)-1]) > time.Minute {
-				delete(s.attempts, address)
+				delete(bucket, address)
 			}
 		}
-		if len(s.attempts) > 10000 && s.attempts[key] == nil {
+		if len(bucket) > 10000 && bucket[key] == nil {
 			return false
 		}
 	}
-	recent := s.attempts[key][:0]
-	for _, attempt := range s.attempts[key] {
+	recent := bucket[key][:0]
+	for _, attempt := range bucket[key] {
 		if now.Sub(attempt) < time.Minute {
 			recent = append(recent, attempt)
 		}
 	}
 	if len(recent) >= 10 {
-		s.attempts[key] = recent
+		bucket[key] = recent
 		return false
 	}
-	s.attempts[key] = append(recent, now)
+	bucket[key] = append(recent, now)
 	return true
 }
 
@@ -399,7 +416,7 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.Name = strings.TrimSpace(body.Name)
-	if (body.GithubID == 0 && (len(body.Name) < 1 || len(body.Name) > 80)) || body.Role == "owner" || !Allowed(body.Role, "list") {
+	if body.GithubID < 0 || (body.GithubID == 0 && (len(body.Name) < 1 || len(body.Name) > 80)) || body.Role == "owner" || !Allowed(body.Role, "list") {
 		respond(w, 400, map[string]string{"error": "invalid member"})
 		return
 	}

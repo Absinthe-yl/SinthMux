@@ -513,6 +513,11 @@ func (s *Store) AuthenticateDevice(ctx context.Context, deviceID, token string) 
 	return matches(stored, parts[2])
 }
 
+func (s *Store) DeviceActive(ctx context.Context, deviceID string) bool {
+	var ok int
+	return deviceID != "" && s.DB.QueryRowContext(ctx, `SELECT 1 FROM devices WHERE id=$1 AND revoked_at IS NULL`, deviceID).Scan(&ok) == nil
+}
+
 // AuthenticateDeviceKey checks that a certified key is still the registered key of
 // an unrevoked device. The first success retires a legacy token, if one remains.
 func (s *Store) AuthenticateDeviceKey(ctx context.Context, spaceID, deviceID string, keyHash []byte) bool {

@@ -80,7 +80,8 @@ func pair(args []string) error {
 	if flags.NArg() != 0 {
 		return errors.New("不支持额外参数")
 	}
-	endpoint, err := url.Parse(*hub)
+	hubBase := strings.TrimRight(*hub, "/")
+	endpoint, err := url.Parse(hubBase)
 	if err != nil || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || endpoint.Path != "" || (endpoint.Scheme != "https" && !(endpoint.Scheme == "http" && (endpoint.Hostname() == "localhost" || endpoint.Hostname() == "127.0.0.1"))) {
 		return errors.New("Hub 地址必须是 HTTPS；仅本机可用 HTTP")
 	}

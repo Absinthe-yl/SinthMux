@@ -31,6 +31,7 @@ func main() {
 		PublicURL:    os.Getenv("SINTHMUX_BROKER_PUBLIC_URL"),
 		ClientID:     os.Getenv("SINTHMUX_GITHUB_CLIENT_ID"),
 		ClientSecret: os.Getenv("SINTHMUX_GITHUB_CLIENT_SECRET"),
+		ProxySecret:  os.Getenv("SINTHMUX_PROXY_SECRET"),
 		SigningKey:   ed25519.NewKeyFromSeed(seed),
 	})
 	if err != nil {

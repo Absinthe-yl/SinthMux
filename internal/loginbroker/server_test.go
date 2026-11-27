@@ -97,3 +97,53 @@ func TestBrokerRejectsUntrustedReturnURL(t *testing.T) {
 		}
 	}
 }
+
+func TestBrokerProxySecretSeparatesClientRateLimits(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	secret := strings.Repeat("ab", 32)
+	broker, err := New(Config{
+		PublicURL:    "https://broker.example",
+		ClientID:     "test-id",
+		ClientSecret: "test-secret",
+		ProxySecret:  secret,
+		SigningKey:   key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	returnTo := "https://hub.example/api/v1/auth/github/broker/callback"
+	target := "/start?" + url.Values{"return_to": {returnTo}, "state": {strings.Repeat("a", 32)}}.Encode()
+	request := func(clientIP, proxySecret string) int {
+		req := httptest.NewRequest("GET", target, nil)
+		req.RemoteAddr = "127.0.0.1:43210"
+		if proxySecret != "" {
+			req.Header.Set(proxySecretHeader, proxySecret)
+		}
+		if clientIP != "" {
+			req.Header.Set(clientIPHeader, clientIP)
+		}
+		rec := httptest.NewRecorder()
+		broker.Handler().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for i := 0; i < 10; i++ {
+		if code := request("192.0.2.1", secret); code != http.StatusFound {
+			t.Fatalf("client1 attempt %d: code=%d want 302", i, code)
+		}
+	}
+	if code := request("192.0.2.1", secret); code != http.StatusTooManyRequests {
+		t.Fatalf("client1 11th attempt: code=%d want 429", code)
+	}
+	if code := request("192.0.2.2", secret); code != http.StatusFound {
+		t.Fatalf("client2 behind same proxy should not be throttled: code=%d want 302", code)
+	}
+	// Invalid proxy secret must fall back to RemoteAddr rather than trusting client header.
+	for i := 0; i < 10; i++ {
+		if code := request("198.51.100."+string(rune('1'+i)), "wrong-secret"); code != http.StatusFound {
+			t.Fatalf("forged proxy attempt %d: code=%d want 302", i, code)
+		}
+	}
+	if code := request("198.51.100.99", "wrong-secret"); code != http.StatusTooManyRequests {
+		t.Fatalf("forged proxy 11th attempt should hit RemoteAddr limit: code=%d want 429", code)
+	}
+}

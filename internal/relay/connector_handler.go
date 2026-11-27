@@ -18,6 +18,10 @@ type ConnectorHandler struct {
 	DevToken string
 	// AuthenticateDevice returns the device ID proven by the request credential.
 	AuthenticateDevice func(*http.Request) (string, bool)
+	// ConfirmDevice rechecks that the device is still active right before hello
+	// registration, preventing a revocation during the WebSocket handshake from
+	// leaving a revoked connector online.
+	ConfirmDevice func(context.Context, string) bool
 	// IdleTimeout closes a connector that sent nothing for this long; 0 means
 	// 45 seconds. Connectors send a heartbeat every 15 seconds, so silence means
 	// the path is dead even if TCP has not noticed (NAT mapping lost, cable
@@ -51,8 +55,10 @@ func (h ConnectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var deviceID string
 	var connector *connectorConnection
 	defer func() {
-		if connector != nil && h.Manager.Unregister(deviceID, connector) {
-			h.Registry.Disconnect(deviceID)
+		if connector != nil {
+			h.Manager.UnregisterWith(deviceID, connector, func() {
+				h.Registry.Disconnect(deviceID)
+			})
 		}
 	}()
 
@@ -85,8 +91,19 @@ func (h ConnectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			deviceID = envelope.Hello.DeviceID
-			connector = h.Manager.Register(deviceID, connection)
-			h.Registry.Connect(*envelope.Hello)
+			revokedSeq := h.Manager.RevokeSeq(deviceID)
+			if h.ConfirmDevice != nil && !h.ConfirmDevice(ctx, deviceID) {
+				_ = writeEnvelope(ctx, connection, protocol.Envelope{Version: protocol.Version, Type: protocol.MessageError, Error: &protocol.Error{Code: "device_revoked", Message: "device is no longer active"}})
+				return
+			}
+			hello := *envelope.Hello
+			connector = h.Manager.RegisterIfNotRevoked(deviceID, connection, revokedSeq, func() {
+				h.Registry.Connect(hello)
+			})
+			if connector == nil {
+				_ = writeEnvelope(ctx, connection, protocol.Envelope{Version: protocol.Version, Type: protocol.MessageError, Error: &protocol.Error{Code: "device_revoked", Message: "device is no longer active"}})
+				return
+			}
 			_ = connector.send(ctx, protocol.Envelope{Version: protocol.Version, Type: protocol.MessageAck, Ack: &protocol.Ack{Message: "connector registered"}})
 		case protocol.MessageHeartbeat:
 			if connector != nil && envelope.Heartbeat != nil && envelope.Heartbeat.DeviceID == deviceID {

@@ -1,4 +1,4 @@
-# SinthMux device connector installer for Windows 10 1809+ / Windows 11.
+﻿# SinthMux device connector installer for Windows 10 1809+ / Windows 11.
 # Run from PowerShell (the SinthMux web page generates this line):
 #   & ([scriptblock]::Create((irm 'https://hub.example.com/install/connector.ps1'))) -Hub 'https://hub.example.com' -Code 'smp_...'
 # tmux comes from, in order: an installed psmux, the Hub's bundled psmux, winget.
@@ -55,21 +55,39 @@ function Install-BundledTmux {
   $tmp = Join-Path $dir ".tmux-$PID.exe"
   $sums = Join-Path $dir ".SHA256SUMS-$PID"
   try {
-    Get-HubFile "/downloads/$name" $tmp
     Get-HubFile '/downloads/SHA256SUMS' $sums
   } catch {
-    Remove-Item -Force -ErrorAction SilentlyContinue $tmp, $sums
+    Remove-Item -Force -ErrorAction SilentlyContinue $sums
     return $null
   }
   $expected = (Get-Content $sums | Where-Object { $_ -match "^([0-9a-f]{64})\s+\*?$([regex]::Escape($name))$" } | ForEach-Object { $Matches[1] }) | Select-Object -First 1
-  Remove-Item -Force $sums
-  if (-not $expected -or (Get-FileHash -Algorithm SHA256 $tmp).Hash.ToLower() -ne $expected) {
-    Remove-Item -Force $tmp
+  Remove-Item -Force -ErrorAction SilentlyContinue $sums
+  if (-not $expected) { return $null }
+  if ((Test-Tmux $target) -and (Get-FileHash -Algorithm SHA256 $target).Hash.ToLower() -eq $expected) {
+    return $target
+  }
+  try {
+    Get-HubFile "/downloads/$name" $tmp
+  } catch {
+    Remove-Item -Force -ErrorAction SilentlyContinue $tmp
+    return $null
+  }
+  if ((Get-FileHash -Algorithm SHA256 $tmp).Hash.ToLower() -ne $expected) {
+    Remove-Item -Force -ErrorAction SilentlyContinue $tmp
     Write-Host 'Hub 提供的 tmux 校验失败，改用 winget 安装。' -ForegroundColor Yellow
     return $null
   }
   Unblock-File -LiteralPath $tmp -ErrorAction SilentlyContinue
-  Move-Item -Force $tmp $target
+  try {
+    Move-Item -Force $tmp $target
+  } catch {
+    Remove-Item -Force -ErrorAction SilentlyContinue $tmp
+    if (Test-Tmux $target) {
+      Write-Host '检测到现有 psmux 正在运行，保留当前版本以免中断现有会话；关闭会话后可再次运行 -Repair 完成升级。' -ForegroundColor Yellow
+      return $target
+    }
+    return $null
+  }
   if (Test-Tmux $target) { return $target }
   return $null
 }

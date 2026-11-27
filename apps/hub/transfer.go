@@ -19,9 +19,11 @@ import (
 )
 
 const (
-	transferWindow       = 4
-	exportWindow         = 8
+	transferWindow       = 3
+	exportWindow         = 3
 	maxUploadsPerDevice  = 2
+	maxExportsPerDevice  = 2
+	maxBusyRetries       = 3
 	maxExportLinesOption = 1_000_000
 )
 
@@ -33,10 +35,11 @@ type transferHandler struct {
 
 	mu      sync.Mutex
 	uploads map[string]int
+	exports map[string]int
 }
 
 func newTransferHandler(manager *relay.Manager, registry *devices.Registry) *transferHandler {
-	return &transferHandler{manager: manager, registry: registry, uploads: map[string]int{}}
+	return &transferHandler{manager: manager, registry: registry, uploads: map[string]int{}, exports: map[string]int{}}
 }
 
 // rpcStatus maps connector error codes to HTTP status codes.
@@ -129,6 +132,44 @@ func (h *transferHandler) releaseUpload(deviceID string) {
 	defer h.mu.Unlock()
 	if h.uploads[deviceID]--; h.uploads[deviceID] <= 0 {
 		delete(h.uploads, deviceID)
+	}
+}
+
+func (h *transferHandler) acquireExport(deviceID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.exports[deviceID] >= maxExportsPerDevice {
+		return false
+	}
+	h.exports[deviceID]++
+	return true
+}
+
+func (h *transferHandler) releaseExport(deviceID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.exports[deviceID]--; h.exports[deviceID] <= 0 {
+		delete(h.exports, deviceID)
+	}
+}
+
+// transferWithBusyRetry retries a read-only transfer RPC on connector busy
+// responses so concurrent session polls or uploads do not truncate an export.
+func (h *transferHandler) transferWithBusyRetry(ctx context.Context, deviceID string, request protocol.RPCRequest) (*protocol.TransferResult, *rpcFailure) {
+	delay := 50 * time.Millisecond
+	for attempt := 0; ; attempt++ {
+		result, failure := h.transfer(ctx, deviceID, request)
+		if failure == nil || failure.status != http.StatusTooManyRequests || attempt >= maxBusyRetries {
+			return result, failure
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, callError(ctx.Err())
+		case <-timer.C:
+		}
+		delay *= 2
 	}
 }
 
@@ -250,8 +291,13 @@ func (h *transferHandler) exportHistory(w http.ResponseWriter, r *http.Request) 
 	if !h.requireCapability(w, deviceID, protocol.CapabilityTerminalExport) {
 		return
 	}
+	if !h.acquireExport(deviceID) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "该设备已有导出在进行，请稍后重试"})
+		return
+	}
+	defer h.releaseExport(deviceID)
 	ctx := r.Context()
-	begin, failure := h.transfer(ctx, deviceID, protocol.RPCRequest{Method: "terminal.export.begin", Name: session, Transfer: &protocol.TransferRequest{Lines: lines}})
+	begin, failure := h.transferWithBusyRetry(ctx, deviceID, protocol.RPCRequest{Method: "terminal.export.begin", Name: session, Transfer: &protocol.TransferRequest{Lines: lines}})
 	if failure != nil {
 		writeJSON(w, failure.status, map[string]string{"error": failure.message})
 		return
@@ -259,7 +305,7 @@ func (h *transferHandler) exportHistory(w http.ResponseWriter, r *http.Request) 
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, _ = h.manager.Call(closeCtx, deviceID, protocol.RPCRequest{Method: "terminal.export.close", Transfer: &protocol.TransferRequest{ID: begin.ID}})
+		_, _ = h.transferWithBusyRetry(closeCtx, deviceID, protocol.RPCRequest{Method: "terminal.export.close", Transfer: &protocol.TransferRequest{ID: begin.ID}})
 	}()
 	// Keep up to exportWindow reads in flight and write them in order: a
 	// sliding window, so one slow chunk delays only itself, not a whole batch.
@@ -272,7 +318,7 @@ func (h *transferHandler) exportHistory(w http.ResponseWriter, r *http.Request) 
 	read := func(offset int64) <-chan piece {
 		result := make(chan piece, 1)
 		go func() {
-			response, f := h.transfer(readCtx, deviceID, protocol.RPCRequest{Method: "terminal.export.read", Transfer: &protocol.TransferRequest{ID: begin.ID, Offset: offset}})
+			response, f := h.transferWithBusyRetry(readCtx, deviceID, protocol.RPCRequest{Method: "terminal.export.read", Transfer: &protocol.TransferRequest{ID: begin.ID, Offset: offset}})
 			if f == nil && int64(len(response.Data)) != min(protocol.TransferChunkSize, begin.Size-offset) {
 				f = &rpcFailure{http.StatusBadGateway, "short export chunk"}
 			}

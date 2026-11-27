@@ -20,7 +20,8 @@ if [[ -z "$hub" || ( -z "$code" && "$repair" != true ) ]]; then
   printf '用法：install-connector.sh --hub <HTTPS 地址> --code <配对码>；已配对设备可用 --hub <地址> --repair 更新\n' >&2
   exit 2
 fi
-if [[ "$hub" != https://* && "$hub" != http://127.0.0.1:* && "$hub" != http://localhost:* ]]; then
+hub="${hub%/}"
+if [[ "$hub" != https://* && ! "$hub" =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?$ ]]; then
   printf 'Hub 必须使用 HTTPS；HTTP 仅支持本机。\n' >&2
   exit 2
 fi
@@ -164,22 +165,35 @@ if ! tmux_cmd list-sessions >/dev/null 2>&1; then
   tmux_cmd new-session -d -s sinthmux -c "$HOME"
 fi
 
+# stop_background stops an earlier nohup connector before starting either a new
+# background copy or a managed service, preventing two connectors from kicking
+# each other off the Hub.
+stop_background() {
+  local pid_file="$HOME/.config/sinthmux/connector.pid" old_pid='' i
+  if [[ -f "$pid_file" ]]; then
+    read -r old_pid < "$pid_file" || true
+    if [[ "$old_pid" =~ ^[0-9]+$ ]] && kill -0 "$old_pid" 2>/dev/null && [[ "$(ps -p "$old_pid" -o args=)" == "$install_dir/sinthmux-connector" ]]; then
+      kill "$old_pid" 2>/dev/null || true
+      for ((i = 0; i < 20; i++)); do
+        if ! kill -0 "$old_pid" 2>/dev/null; then break; fi
+        sleep 0.1
+      done
+    fi
+    rm -f "$pid_file"
+  fi
+}
+
 # start_background runs the connector without a service manager, replacing a
 # previous background copy started the same way.
 start_background() {
   mkdir -p "$HOME/.config/sinthmux"
-  local pid_file="$HOME/.config/sinthmux/connector.pid" old_pid=''
-  if [[ -f "$pid_file" ]]; then
-    read -r old_pid < "$pid_file" || true
-    if [[ "$old_pid" =~ ^[0-9]+$ ]] && kill -0 "$old_pid" 2>/dev/null && [[ "$(ps -p "$old_pid" -o args=)" == "$install_dir/sinthmux-connector" ]]; then
-      kill "$old_pid"
-    fi
-  fi
+  stop_background
   SINTHMUX_TMUX_BIN="$tmux_bin" SINTHMUX_TMUX_SOCKET="$tmux_socket" PATH="$tmux_dir:$PATH" nohup "$install_dir/sinthmux-connector" >> "$HOME/.config/sinthmux/connector.log" 2>&1 < /dev/null &
-  printf '%s\n' "$!" > "$pid_file"
+  printf '%s\n' "$!" > "$HOME/.config/sinthmux/connector.pid"
 }
 
 if [[ "$platform" == linux ]] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+  stop_background
   service_dir="$HOME/.config/systemd/user"
   mkdir -p "$service_dir"
   cat > "$service_dir/sinthmux-connector.service" <<EOF
@@ -232,6 +246,7 @@ elif [[ "$platform" == darwin ]]; then
 <key>AbandonProcessGroup</key><true/>
 </dict></plist>
 EOF
+  stop_background
   launchctl bootout "gui/$(id -u)/com.sinthmux.connector" 2>/dev/null || true
   if ! launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null; then
     # e.g. SSH sessions or sandboxed shells cannot reach the GUI launchd domain.

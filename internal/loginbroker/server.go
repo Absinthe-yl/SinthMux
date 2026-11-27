@@ -3,12 +3,15 @@ package loginbroker
 import (
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -17,9 +20,15 @@ import (
 	"github.com/sinthmux/sinthmux/internal/auth"
 )
 
+const (
+	proxySecretHeader = "X-Sinthmux-Proxy-Secret"
+	clientIPHeader    = "X-Sinthmux-Client-IP"
+)
+
 type Config struct {
 	PublicURL, ClientID, ClientSecret string
 	AuthorizeURL, TokenURL, UserURL   string
+	ProxySecret                       string
 	SigningKey                        ed25519.PrivateKey
 }
 
@@ -45,6 +54,12 @@ func New(config Config) (*Server, error) {
 	public, err := url.Parse(config.PublicURL)
 	if err != nil || !validOrigin(public) || config.ClientID == "" || config.ClientSecret == "" || len(config.SigningKey) != ed25519.PrivateKeySize {
 		return nil, errors.New("invalid login broker configuration")
+	}
+	if config.ProxySecret != "" {
+		decoded, hexErr := hex.DecodeString(config.ProxySecret)
+		if hexErr != nil || len(decoded) != 32 {
+			return nil, errors.New("invalid login broker proxy secret")
+		}
 	}
 	if config.AuthorizeURL == "" {
 		config.AuthorizeURL = "https://github.com/login/oauth/authorize"
@@ -82,8 +97,20 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
+func (s *Server) clientAddress(r *http.Request) string {
+	if s.config.ProxySecret == "" || len(r.Header.Values(proxySecretHeader)) != 1 || len(r.Header.Values(clientIPHeader)) != 1 ||
+		subtle.ConstantTimeCompare([]byte(r.Header.Get(proxySecretHeader)), []byte(s.config.ProxySecret)) != 1 {
+		return r.RemoteAddr
+	}
+	ip, err := netip.ParseAddr(r.Header.Get(clientIPHeader))
+	if err != nil || ip.Zone() != "" {
+		return r.RemoteAddr
+	}
+	return ip.Unmap().String()
+}
+
 func (s *Server) start(w http.ResponseWriter, r *http.Request) {
-	if !s.allowAttempt(r.RemoteAddr) {
+	if !s.allowAttempt(s.clientAddress(r)) {
 		http.Error(w, "too many login attempts", 429)
 		return
 	}
@@ -142,6 +169,9 @@ func (s *Server) allowAttempt(remote string) bool {
 		} else {
 			s.attempts[key] = recent
 		}
+	}
+	if len(s.attempts) >= 10000 && s.attempts[ip] == nil {
+		return false
 	}
 	if len(s.attempts[ip]) >= 10 {
 		return false

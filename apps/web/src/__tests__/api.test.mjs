@@ -121,3 +121,55 @@ test("旧会话导出响应迟到不会触发浏览器下载", async (t) => {
   await rejected;
   assert.equal(downloads, 0);
 });
+
+test("insertPaths 自动为含空格路径加引号，纯安全路径保持不变", async () => {
+  const { insertPaths, copyText } = await loadModule("paste.ts");
+  assert.equal(insertPaths(["/tmp/uploads/a.png"], false), "/tmp/uploads/a.png ");
+  assert.equal(insertPaths(["C:\\Users\\John Doe\\.sinthmux\\uploads\\a.png"], false), "'C:\\Users\\John Doe\\.sinthmux\\uploads\\a.png' ");
+  assert.equal(insertPaths(["/home/john doe/o'clock.png"], true), "\x1b[200~'/home/john doe/o'\\''clock.png' \x1b[201~");
+  // copyText returns false cleanly when neither clipboard nor document exists.
+  assert.equal(await copyText("hello"), false);
+});
+
+test("imeAnchor 同一帧先显示后隐藏光标时保持隐藏状态并正确处理跨帧序列", async () => {
+  const { keepCompositionVisible } = await loadModule("imeAnchor.ts");
+  let anchored = 0;
+  const view = { style: { display: "", top: "", left: "" }, textContent: "" };
+  const area = { classList: { contains: (c) => c === "xterm-helper-textarea" }, style: { top: "", left: "" } };
+  const screen = { getBoundingClientRect: () => ({ height: 200 }) };
+  const listeners = new Map();
+  const host = {
+    querySelector: (sel) => (sel === ".xterm-screen" ? screen : sel === ".composition-view" ? view : sel === ".xterm-helper-textarea" ? area : null),
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    removeEventListener: (type) => listeners.delete(type)
+  };
+  const term = {
+    rows: 10,
+    buffer: { active: { baseY: 0, getLine: (y) => (y === 2 ? { translateToString: () => "prompt>" } : { translateToString: () => "" }) } }
+  };
+  const prevRAF = globalThis.requestAnimationFrame;
+  const prevCAF = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = () => { anchored++; return anchored; };
+  globalThis.cancelAnimationFrame = () => {};
+  try {
+    const tracker = keepCompositionVisible(term, host);
+    // Show then hide in the same chunk must leave hidden=true.
+    tracker.trackOutput("\x1b[?25hredraw\x1b[?25l");
+    listeners.get("compositionstart")({ target: area });
+    assert.equal(anchored, 1);
+    assert.equal(view.style.top, "60px");
+    // Reset clears hidden state.
+    tracker.reset();
+    listeners.get("compositionstart")({ target: area });
+    assert.equal(anchored, 1);
+    // Sequence split across two binary chunks must still detect hide.
+    tracker.trackOutput(new Uint8Array([0x1b, 0x5b, 0x3f]));
+    tracker.trackOutput(new Uint8Array([0x32, 0x35, 0x6c]));
+    listeners.get("compositionstart")({ target: area });
+    assert.equal(anchored, 2);
+    tracker.dispose();
+  } finally {
+    globalThis.requestAnimationFrame = prevRAF;
+    globalThis.cancelAnimationFrame = prevCAF;
+  }
+});

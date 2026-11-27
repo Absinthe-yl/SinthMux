@@ -291,5 +291,85 @@ func TestUploadLimitsConcurrencyPerDevice(t *testing.T) {
 	if !api.acquireUpload("d") {
 		t.Fatal("slot not released")
 	}
+	if !api.acquireExport("d") || !api.acquireExport("d") || api.acquireExport("d") {
+		t.Fatal("expected two concurrent exports per device")
+	}
+	api.releaseExport("d")
+	if !api.acquireExport("d") {
+		t.Fatal("export slot not released")
+	}
 	_ = time.Second
+}
+
+func TestExportRetriesTransientBusyWithoutTruncating(t *testing.T) {
+	device := newFakeDevice()
+	device.history = bytes.Repeat([]byte("line-of-scrollback\n"), 6000) // ~114 KiB (> 3 chunks)
+	manager := relay.NewManager()
+	registry := devices.NewRegistry()
+	api := newTransferHandler(manager, registry)
+	router := chi.NewRouter()
+	router.Get("/api/v1/devices/{deviceId}/sessions/{sessionName}/scrollback", api.exportHistory)
+	router.Handle("/ws", relay.ConnectorHandler{Registry: registry, Manager: manager, DevToken: "test"})
+	server := httptest.NewServer(router)
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer test"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	var writeMu sync.Mutex
+	write := func(envelope protocol.Envelope) {
+		payload, _ := json.Marshal(envelope)
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.Write(ctx, websocket.MessageText, payload)
+	}
+	write(protocol.Envelope{Version: protocol.Version, Type: protocol.MessageConnectorHello, Hello: &protocol.ConnectorHello{DeviceID: "dev", Capabilities: allCapabilities}})
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var busyInjected sync.Mutex
+	seenRead := map[int64]bool{}
+	go func() {
+		for {
+			_, payload, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var envelope protocol.Envelope
+			if json.Unmarshal(payload, &envelope) != nil || envelope.Type != protocol.MessageRPCRequest {
+				continue
+			}
+			go func() {
+				req := *envelope.Request
+				var response protocol.RPCResponse
+				if req.Method == "terminal.export.read" && req.Transfer != nil && req.Transfer.Offset > 0 {
+					busyInjected.Lock()
+					first := !seenRead[req.Transfer.Offset]
+					seenRead[req.Transfer.Offset] = true
+					busyInjected.Unlock()
+					if first {
+						response = protocol.RPCResponse{OK: false, ErrorCode: "busy", Error: "connector RPC concurrency limit reached"}
+						write(protocol.Envelope{Version: protocol.Version, Type: protocol.MessageRPCResponse, RequestID: envelope.RequestID, Response: &response})
+						return
+					}
+				}
+				response = device.answer(req)
+				write(protocol.Envelope{Version: protocol.Version, Type: protocol.MessageRPCResponse, RequestID: envelope.RequestID, Response: &response})
+			}()
+		}
+	}()
+
+	resp, err := http.Get(server.URL + "/api/v1/devices/dev/sessions/work/scrollback?lines=all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK || !bytes.Equal(got, device.history) {
+		t.Fatalf("export truncated after transient busy: status=%d len=%d want=%d err=%v", resp.StatusCode, len(got), len(device.history), err)
+	}
 }

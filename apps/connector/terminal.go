@@ -17,16 +17,25 @@ type terminalProcess interface {
 	Wait() error
 }
 
+const terminalInputQueueSize = 64
+
 type terminalStream struct {
 	pty        terminalProcess
 	cancel     context.CancelFunc
+	in         chan []byte
+	closed     chan struct{}
 	closeOnce  sync.Once
 	reportOnce sync.Once
 }
 
 func (t *terminalStream) close() {
 	t.cancel()
-	t.closeOnce.Do(func() { _ = t.pty.Close() })
+	t.closeOnce.Do(func() {
+		if t.closed != nil {
+			close(t.closed)
+		}
+		_ = t.pty.Close()
+	})
 }
 
 type terminalStreams struct {
@@ -54,17 +63,22 @@ func (s *terminalStreams) open(request *protocol.StreamOpen) {
 		s.reportClose(request.StreamID, fmt.Sprintf("cannot open tmux session: %v", err))
 		return
 	}
-	stream := &terminalStream{pty: file, cancel: cancel}
+	stream := &terminalStream{
+		pty:    file,
+		cancel: cancel,
+		in:     make(chan []byte, terminalInputQueueSize),
+		closed: make(chan struct{}),
+	}
 	s.mu.Lock()
 	if _, exists := s.active[request.StreamID]; exists {
 		s.mu.Unlock()
-		stream.cancel()
-		_ = file.Close()
+		stream.close()
 		_ = file.Wait()
 		return
 	}
 	s.active[request.StreamID] = stream
 	s.mu.Unlock()
+	s.startInputWriter(request.StreamID, stream)
 	go func() {
 		buffer := make([]byte, 4096)
 		for {
@@ -132,6 +146,25 @@ func writeAll(w io.Writer, data []byte) error {
 	return nil
 }
 
+// startInputWriter drains queued input frames into stream.pty off the WebSocket
+// reader goroutine so backpressure in one terminal cannot stall RPCs, pings, or
+// other terminal streams on the connector.
+func (s *terminalStreams) startInputWriter(id string, stream *terminalStream) {
+	go func() {
+		for {
+			select {
+			case <-stream.closed:
+				return
+			case chunk := <-stream.in:
+				if err := writeAll(stream.pty, chunk); err != nil {
+					s.terminate(id, stream, "terminal input failed: "+err.Error(), true)
+					return
+				}
+			}
+		}
+	}()
+}
+
 func (s *terminalStreams) input(data *protocol.StreamData) {
 	if data == nil || len(data.Data) > 16<<10 {
 		return
@@ -140,6 +173,16 @@ func (s *terminalStreams) input(data *protocol.StreamData) {
 	stream := s.active[data.StreamID]
 	s.mu.Unlock()
 	if stream == nil {
+		return
+	}
+	if stream.in != nil {
+		chunk := append([]byte(nil), data.Data...)
+		select {
+		case <-stream.closed:
+		case stream.in <- chunk:
+		default:
+			s.terminate(data.StreamID, stream, "terminal input buffer exceeded", true)
+		}
 		return
 	}
 	if err := writeAll(stream.pty, data.Data); err != nil {

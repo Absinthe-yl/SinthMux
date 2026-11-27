@@ -85,7 +85,9 @@ func main() {
 			logger.Error("SINTHMUX_PROXY_SECRET must be a 32-byte hex secret shared only with the reverse proxy")
 			os.Exit(1)
 		}
-		authServer.OnDeviceRevoked = func(id string) { manager.Revoke(id); registry.Disconnect(id) }
+		authServer.OnDeviceRevoked = func(id string) {
+			manager.RevokeWith(id, func() { registry.Disconnect(id) })
+		}
 		ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
 		err = authServer.LoadDeviceAuthority(ctx)
 		cancel()
@@ -107,7 +109,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "sinthmux-hub", "version": version})
 	})
 	router.Get("/api/v1/system/status", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": version, "connectedDevices": len(registry.List()), "authMode": map[bool]string{true: "formal", false: "development"}[authServer != nil], "githubLoginEnabled": authServer != nil && authServer.GithubEnabled()})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": version, "connectedDevices": registry.OnlineCount(), "authMode": map[bool]string{true: "formal", false: "development"}[authServer != nil], "githubLoginEnabled": authServer != nil && authServer.GithubEnabled()})
 	})
 	router.Get("/install/connector.sh", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
@@ -173,19 +175,24 @@ func main() {
 						return
 					}
 					capture := &statusWriter{ResponseWriter: w, status: 200}
-					handler(capture, request)
 					session, _ := auth.FromContext(request.Context())
 					deviceID := chi.URLParam(request, "deviceId")
-					spaceID, _, _ := authServer.Store.DeviceRole(request.Context(), session.User.ID, deviceID)
+					spaceID, _ := auth.DeviceSpaceFromContext(request.Context())
+					handler(capture, request)
 					result := "ok"
-					if capture.status >= 400 {
+					if capture.status >= 400 || request.Context().Err() != nil {
 						result = "error"
 					}
 					target := deviceID
 					if name := chi.URLParam(request, "sessionName"); name != "" {
 						target += "/" + name
 					}
-					authServer.Store.Audit(request.Context(), session.User.ID, spaceID, target, auditAction, result)
+					auditCtx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), 2*time.Second)
+					if spaceID == "" {
+						spaceID, _, _ = authServer.Store.DeviceRole(auditCtx, session.User.ID, deviceID)
+					}
+					authServer.Store.Audit(auditCtx, session.User.ID, spaceID, target, auditAction, result)
+					cancel()
 				})
 			}
 			return handler
@@ -229,6 +236,7 @@ func main() {
 	connectorHandler := relay.ConnectorHandler{Registry: registry, Manager: manager, DevToken: settings.DevToken}
 	if authServer != nil {
 		connectorHandler.AuthenticateDevice = authServer.AuthenticateConnector
+		connectorHandler.ConfirmDevice = authServer.DeviceActive
 	}
 	router.Handle("/ws/v1/connectors/connect", connectorHandler)
 

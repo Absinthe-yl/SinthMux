@@ -5,6 +5,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sinthmux/sinthmux/pkg/protocol"
 )
@@ -159,4 +160,43 @@ func TestTerminalFailureClosesAndReportsOnce(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("notifications=%d", len(got))
 	}
+}
+
+func TestTerminalInputQueueDoesNotBlockCallerAndPreservesOrder(t *testing.T) {
+	blocked := &writeFake{started: make(chan struct{}, 1), release: make(chan struct{})}
+	other := &writeFake{}
+	s := newTerminalStreams(func(protocol.Envelope) error { return nil })
+	addQueued := func(id string, f *writeFake) *terminalStream {
+		st := &terminalStream{
+			pty:    f,
+			cancel: func() {},
+			in:     make(chan []byte, terminalInputQueueSize),
+			closed: make(chan struct{}),
+		}
+		s.mu.Lock()
+		s.active[id] = st
+		s.mu.Unlock()
+		s.startInputWriter(id, st)
+		return st
+	}
+	addQueued("stuck", blocked)
+	addQueued("fast", other)
+	defer s.closeAll()
+
+	// Enqueue input to a blocked PTY; input() must return immediately and allow
+	// other streams to receive ordered data while "stuck" is blocked.
+	s.input(&protocol.StreamData{StreamID: "stuck", Data: []byte("first-")})
+	<-blocked.started
+	s.input(&protocol.StreamData{StreamID: "stuck", Data: []byte("second")})
+	s.input(&protocol.StreamData{StreamID: "fast", Data: []byte("hello")})
+
+	close(blocked.release)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if string(other.bytes()) == "hello" && string(blocked.bytes()) == "first-second" {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("stuck=%q fast=%q", blocked.bytes(), other.bytes())
 }

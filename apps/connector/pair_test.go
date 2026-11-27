@@ -46,7 +46,7 @@ func TestPairSavesCredentialOnce(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"deviceId": "device1", "deviceToken": "smd_device1_secret", "hubUrl": "ws://" + r.Host + "/ws/v1/connectors/connect", "name": "My computer"})
 	}))
 	defer server.Close()
-	args := []string{"--hub", server.URL, "--code", "smp_test"}
+	args := []string{"--hub", server.URL + "/", "--code", "smp_test"}
 	if err := pair(args); err != nil {
 		t.Fatal(err)
 	}

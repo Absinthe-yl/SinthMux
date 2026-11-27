@@ -96,15 +96,19 @@ func (s *Server) deviceNonce(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, map[string]string{"nonce": nonce})
 }
 
+// DeviceActive reports whether a registered device has not been revoked.
+func (s *Server) DeviceActive(ctx context.Context, deviceID string) bool {
+	if s.Store == nil {
+		return true
+	}
+	return s.Store.DeviceActive(ctx, deviceID)
+}
+
 // renewDeviceCertificate reissues a certificate for the same key, or upgrades a
 // legacy token device to a certified key.
 func (s *Server) renewDeviceCertificate(w http.ResponseWriter, r *http.Request) {
 	if s.Authority == nil {
 		respond(w, 404, map[string]string{"error": "device certificates unavailable"})
-		return
-	}
-	if !s.rateLimit("renew:" + r.Header.Get(devicecert.HeaderDeviceID)) {
-		respond(w, 429, map[string]string{"error": "too many attempts"})
 		return
 	}
 	var body struct {
@@ -128,6 +132,10 @@ func (s *Server) renewDeviceCertificate(w http.ResponseWriter, r *http.Request) 
 		}
 		device = Device{ID: identity.DeviceID, SpaceID: identity.SpaceID}
 	} else {
+		if !s.rateLimit(s.clientAddress(r)) {
+			respond(w, 429, map[string]string{"error": "too many attempts"})
+			return
+		}
 		token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if bearer {
 			device, err = s.Store.BindDeviceKey(r.Context(), r.Header.Get(devicecert.HeaderDeviceID), token, devicecert.KeyHash(public))
@@ -137,6 +145,13 @@ func (s *Server) renewDeviceCertificate(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		action = "device.certificate.upgrade"
+	}
+	// Rate limit authenticated renewals per device in an isolated bucket so
+	// unauthenticated spoofed device IDs cannot lock out real devices or fill
+	// the shared login rate-limit table.
+	if !s.rateLimitRenew(device.ID) {
+		respond(w, 429, map[string]string{"error": "too many attempts"})
+		return
 	}
 	certificate, err := s.Authority.Issue(public, device.SpaceID, device.ID, time.Now())
 	if err != nil {

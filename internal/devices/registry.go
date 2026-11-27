@@ -103,6 +103,18 @@ func (r *Registry) HasCapability(id, capability string) bool {
 	return false
 }
 
+func (r *Registry) OnlineCount() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	count := 0
+	for _, device := range r.devices {
+		if device.Status == "online" {
+			count++
+		}
+	}
+	return count
+}
+
 func (r *Registry) List() []Device {
 	r.mu.RLock()
 	result := make([]Device, 0, len(r.devices))

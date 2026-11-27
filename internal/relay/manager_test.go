@@ -116,6 +116,54 @@ func TestRPCOffline(t *testing.T) {
 	}
 }
 
+func TestHandshakeRevokePreventsRegistrationAndKeepsRegistryOffline(t *testing.T) {
+	manager := NewManager()
+	registry := devices.NewRegistry()
+	confirmStarted := make(chan struct{})
+	releaseConfirm := make(chan struct{})
+	server := httptest.NewServer(ConnectorHandler{
+		Registry: registry,
+		Manager:  manager,
+		DevToken: "test",
+		ConfirmDevice: func(ctx context.Context, id string) bool {
+			close(confirmStarted)
+			<-releaseConfirm
+			return true
+		},
+	})
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), &websocket.DialOptions{HTTPHeader: map[string][]string{"Authorization": {"Bearer test"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+
+	if err := writeEnvelope(ctx, conn, protocol.Envelope{Version: protocol.Version, Type: protocol.MessageConnectorHello, Hello: &protocol.ConnectorHello{DeviceID: "dev-revoke", Name: "RevokeTest"}}); err != nil {
+		t.Fatal(err)
+	}
+	<-confirmStarted
+	// Revoke happens concurrently while ConfirmDevice is in flight.
+	manager.RevokeWith("dev-revoke", func() { registry.Disconnect("dev-revoke") })
+	close(releaseConfirm)
+
+	_, payload, err := conn.Read(ctx)
+	if err == nil {
+		var env protocol.Envelope
+		if json.Unmarshal(payload, &env) == nil && env.Type == protocol.MessageAck {
+			t.Fatal("revoked device received registration ack")
+		}
+	}
+	if manager.Online("dev-revoke") {
+		t.Fatal("revoked device remained online in Manager")
+	}
+	if registry.OnlineCount() != 0 {
+		t.Fatalf("revoked device remained online in Registry: %+v", registry.List())
+	}
+}
+
 func TestRPCTimeout(t *testing.T) {
 	manager, conn := connectedConnector(t)
 	manager.Timeout = 50 * time.Millisecond

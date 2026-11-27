@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { BellOff, ListChecks, Pencil, Pin, PinOff, Plus, Terminal, Trash2 } from "lucide-react";
 import ActionDialog from "./ActionDialog";
 import { useAPI } from "./QueryScope";
 import type { APIClient } from "./api";
 import { deviceInstallOS, installCommand } from "./installCommand";
+import { copyText } from "./paste";
 
 export type TmuxSession = { name: string; windows: number; attached: boolean; createdAt: number };
 export type SessionNotification = { session: string; color: "blue" | "green" | "yellow" | "red"; message: string; at: number };
@@ -59,7 +60,7 @@ export default function SessionPanel({ deviceId, platform, online, canManage, ca
   const [batchErrors, setBatchErrors] = useState<Record<string, string>>({});
   const base = sessionsPath(deviceId);
   const queryKey = ["sessions", deviceId];
-  const sessions = useSessions(deviceId, online);
+  const sessions = useSessions(deviceId, online, online);
   const repairNeeded = sessions.isError && /tmux is not installed|设备代理找不到 tmux|invalid tmux session output/i.test(sessions.error.message);
   const hub = window.location.origin;
   const repairCommand = installCommand(deviceInstallOS(platform), hub);
@@ -101,6 +102,25 @@ export default function SessionPanel({ deviceId, platform, online, canManage, ca
     action.mutate({ kind: "rename", name: renaming, newName: name });
   };
   const names = sessions.data?.sessions.map((session) => session.name) ?? [];
+  const namesKey = names.join("\0");
+  useEffect(() => {
+    if (!batch) return;
+    const valid = new Set(names);
+    if (valid.size === 0) {
+      setBatch(false);
+      setSelected(new Set());
+      setBatchErrors({});
+      return;
+    }
+    setSelected((current) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const name of current) {
+        if (valid.has(name)) next.add(name); else changed = true;
+      }
+      return changed ? next : current;
+    });
+  }, [batch, namesKey]);
   const toggleSelected = (name: string) => setSelected((current) => {
     const next = new Set(current);
     if (next.has(name)) next.delete(name); else next.add(name);
@@ -144,7 +164,7 @@ export default function SessionPanel({ deviceId, platform, online, canManage, ca
     {inputError && <div className="notice error">{inputError}</div>}
     {action.isError && <div className="notice error">操作失败：{action.error.message}</div>}
     {clear.isError && <div className="notice error">清除提醒失败：{clear.error.message}</div>}
-    {sessions.isPending ? <p className="session-note">正在读取会话…</p> : sessions.isError ? <div className="notice error">读取失败：{sessions.error.message} <button className="text-button" type="button" onClick={() => sessions.refetch()}>重试</button>{repairNeeded && <div className="session-repair"><p>在这台设备上运行修复命令，会自动安装 tmux 并更新设备代理{platform === "windows" ? "（在 PowerShell 中运行）" : ""}：</p><pre>{repairCommand}</pre><button className="text-button" type="button" onClick={() => { void navigator.clipboard.writeText(repairCommand).then(() => setRepairCopied(true)).catch(() => setRepairCopied(false)); }}>{repairCopied ? "已复制" : "复制修复命令"}</button></div>}</div> : sessions.data.sessions.length === 0 ? <p className="session-note empty-sessions">暂无会话</p> : <ul className="session-list">{sessions.data.sessions.map((session) => {
+    {online && (sessions.isPending ? <p className="session-note">正在读取会话…</p> : sessions.isError ? <div className="notice error">读取失败：{sessions.error.message} <button className="text-button" type="button" onClick={() => sessions.refetch()}>重试</button>{repairNeeded && <div className="session-repair"><p>在这台设备上运行修复命令，会自动安装 tmux 并更新设备代理{platform === "windows" ? "（在 PowerShell 中运行）" : ""}：</p><pre>{repairCommand}</pre><button className="text-button" type="button" onClick={() => { void copyText(repairCommand).then((ok) => setRepairCopied(ok)); }}>{repairCopied ? "已复制" : "复制修复命令"}</button></div>}</div> : sessions.data.sessions.length === 0 ? <p className="session-note empty-sessions">暂无会话</p> : <ul className="session-list">{sessions.data.sessions.map((session) => {
       const notice = noticeFor(session.name);
       const isPinned = pinned(session.name);
       return <li className={`session-row${notice ? ` notified notify-${notice.color}` : ""}`} key={session.name} data-testid={`session-${session.name}`}>
@@ -157,7 +177,7 @@ export default function SessionPanel({ deviceId, platform, online, canManage, ca
         </div>}
         {renaming === session.name && <form className="session-form rename-form" onSubmit={rename}><label className="sr-only" htmlFor={`rename-${deviceId}-${session.name}`}>新的会话名称</label><input id={`rename-${deviceId}-${session.name}`} autoFocus value={renameName} maxLength={64} onChange={(event) => setRenameName(event.target.value)} disabled={action.isPending} /><button type="submit" disabled={action.isPending}>保存</button><button type="button" className="subtle-button" onClick={() => setRenaming(null)}>取消</button></form>}
       </li>;
-    })}</ul>}
+    })}</ul>)}
     {closing && <ActionDialog title="关闭会话" description={`确定关闭“${closing}”？会话中的程序也会结束。`} confirmLabel="关闭会话" destructive busy={action.isPending} error={action.isError ? action.error.message : undefined} onClose={() => { setClosing(null); action.reset(); }} onSubmit={() => action.mutate({ kind: "close", name: closing })} />}
     {batchConfirm && <ActionDialog title={`关闭 ${selected.size} 个会话`} description={`将关闭：${[...selected].join("、")}。这些会话中的程序都会结束。`} confirmLabel="全部关闭" destructive busy={batchBusy} onClose={() => { if (!batchBusy) setBatchConfirm(false); }} onSubmit={() => void closeSelected()} />}
   </div>;

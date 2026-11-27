@@ -125,18 +125,22 @@ func clearNotification(ctx context.Context, session string) error {
 }
 
 type notifier struct {
-	logger  *slog.Logger
-	mu      sync.Mutex
-	current []protocol.SessionNotification
-	changed chan struct{}
+	logger    *slog.Logger
+	refreshMu sync.Mutex
+	mu        sync.Mutex
+	current   []protocol.SessionNotification
+	changed   chan struct{}
 }
 
 func newNotifier(logger *slog.Logger) *notifier {
 	return &notifier{logger: logger, current: []protocol.SessionNotification{}, changed: make(chan struct{}, 1)}
 }
 
-// refresh rereads tmux and reports whether the snapshot changed.
+// refresh rereads tmux and reports whether the snapshot changed. refreshMu
+// serializes reads so an older poll cannot overwrite a newer clear.
 func (n *notifier) refresh(ctx context.Context) {
+	n.refreshMu.Lock()
+	defer n.refreshMu.Unlock()
 	items, err := readNotifications(ctx)
 	if err != nil {
 		return
