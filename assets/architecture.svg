@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 340" width="920" height="340" role="img" aria-label="SinthMux 架构图">
+  <defs>
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#cdd9cf" opacity="0.65" />
+    </pattern>
+
+    <filter id="card-shadow" x="-8%" y="-8%" width="116%" height="122%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#1b2a22" flood-opacity="0.06" />
+    </filter>
+
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#216f52" />
+    </marker>
+
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#6d8274" />
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Inter, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  </style>
+
+  <!-- Outer Canvas -->
+  <rect x="1" y="1" width="918" height="338" rx="16" fill="#f7f8f5" stroke="#dce5dc" stroke-width="1.5" />
+  <rect x="2" y="2" width="916" height="336" rx="15" fill="url(#dot-grid)" />
+
+  <!-- ==================== 1. BROWSER CARD ==================== -->
+  <g filter="url(#card-shadow)">
+    <rect x="28" y="54" width="190" height="136" rx="14" fill="#ffffff" stroke="#dce5dc" stroke-width="1.2" />
+  </g>
+  <!-- Browser Icon -->
+  <rect x="44" y="70" width="34" height="34" rx="9" fill="#e5f1e8" />
+  <g transform="translate(52, 78)" fill="none" stroke="#216f52" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="1" y="2" width="16" height="13" rx="2.5" />
+    <line x1="1" y1="6.5" x2="17" y2="6.5" />
+    <circle cx="4" cy="4.3" r="0.6" fill="#216f52" stroke="none" />
+    <circle cx="6.5" cy="4.3" r="0.6" fill="#216f52" stroke="none" />
+  </g>
+  <text x="88" y="85" class="sans" font-size="15" font-weight="700" fill="#1b2a22">浏览器</text>
+  <text x="88" y="102" class="sans" font-size="11.5" fill="#66746b">桌面端 · 移动端</text>
+
+  <line x1="44" y1="118" x2="202" y2="118" stroke="#edf2ed" stroke-width="1" />
+
+  <!-- Browser Tags -->
+  <rect x="44" y="130" width="54" height="22" rx="6" fill="#f3f7f3" stroke="#dce5dc" stroke-width="1" />
+  <text x="71" y="145" text-anchor="middle" class="mono" font-size="11" fill="#216f52">React</text>
+  <rect x="105" y="130" width="68" height="22" rx="6" fill="#f3f7f3" stroke="#dce5dc" stroke-width="1" />
+  <text x="139" y="145" text-anchor="middle" class="mono" font-size="11" fill="#216f52">xterm.js</text>
+
+  <text x="44" y="174" class="sans" font-size="11" fill="#66746b">短期票据接入 · 断线重连</text>
+
+  <!-- ==================== CONNECTION: BROWSER <-> HUB ==================== -->
+  <line x1="224" y1="120" x2="306" y2="120" stroke="#216f52" stroke-width="2" marker-start="url(#arrow-accent)" marker-end="url(#arrow-accent)" />
+  <rect x="232" y="92" width="66" height="20" rx="10" fill="#e5f1e8" />
+  <text x="265" y="106" text-anchor="middle" class="mono" font-size="10.5" font-weight="600" fill="#216f52">HTTPS/WS</text>
+  <text x="265" y="139" text-anchor="middle" class="sans" font-size="10.5" fill="#66746b">终端流 · API</text>
+
+  <!-- ==================== 2. HUB CARD ==================== -->
+  <g filter="url(#card-shadow)">
+    <rect x="312" y="42" width="216" height="150" rx="14" fill="#ffffff" stroke="#216f52" stroke-width="1.8" />
+  </g>
+  <!-- Hub Top Pill -->
+  <rect x="328" y="56" width="84" height="20" rx="10" fill="#e5f1e8" />
+  <text x="370" y="70" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#216f52">中继与控制面</text>
+
+  <!-- Hub Title -->
+  <text x="328" y="101" class="sans" font-size="16" font-weight="700" fill="#1b2a22">SinthMux Hub</text>
+  <text x="328" y="119" class="sans" font-size="11.5" fill="#66746b">Go · 认证鉴权 · 多路终端中继</text>
+
+  <line x1="328" y1="133" x2="512" y2="133" stroke="#edf2ed" stroke-width="1" />
+
+  <!-- Hub Feature Chips -->
+  <rect x="328" y="145" width="54" height="22" rx="6" fill="#f3f7f3" stroke="#dce5dc" stroke-width="1" />
+  <text x="355" y="160" text-anchor="middle" class="sans" font-size="10.5" fill="#1b2a22">多空间</text>
+  <rect x="388" y="145" width="60" height="22" rx="6" fill="#f3f7f3" stroke="#dce5dc" stroke-width="1" />
+  <text x="418" y="160" text-anchor="middle" class="sans" font-size="10.5" fill="#1b2a22">设备证书</text>
+  <rect x="454" y="145" width="58" height="22" rx="6" fill="#f3f7f3" stroke="#dce5dc" stroke-width="1" />
+  <text x="483" y="160" text-anchor="middle" class="sans" font-size="10.5" fill="#1b2a22">角色权限</text>
+
+  <!-- ==================== CONNECTION: HUB <-> POSTGRES ==================== -->
+  <line x1="420" y1="198" x2="420" y2="230" stroke="#6d8274" stroke-width="1.6" marker-start="url(#arrow-muted)" marker-end="url(#arrow-muted)" />
+
+  <!-- ==================== POSTGRESQL CARD ==================== -->
+  <g filter="url(#card-shadow)">
+    <rect x="312" y="236" width="216" height="72" rx="12" fill="#ffffff" stroke="#dce5dc" stroke-width="1.2" />
+  </g>
+  <!-- DB Icon -->
+  <rect x="328" y="255" width="34" height="34" rx="9" fill="#f3f7f3" stroke="#dce5dc" stroke-width="1" />
+  <g transform="translate(336, 263)" fill="none" stroke="#216f52" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="9" cy="4" rx="7" ry="2.8" />
+    <path d="M 2 4 v 10 c 0 1.55 3.13 2.8 7 2.8 s 7 -1.25 7 -2.8 V 4" />
+    <path d="M 2 9 c 0 1.55 3.13 2.8 7 2.8 s 7 -1.25 7 -2.8" />
+  </g>
+  <text x="372" y="270" class="sans" font-size="14" font-weight="700" fill="#1b2a22">PostgreSQL</text>
+  <text x="372" y="288" class="sans" font-size="11.5" fill="#66746b">用户 · 空间 · 设备 · 令牌</text>
+
+  <!-- ==================== CONNECTION: HUB <-- CONNECTOR (OUTBOUND) ==================== -->
+  <line x1="535" y1="105" x2="644" y2="105" stroke="#216f52" stroke-width="2" marker-start="url(#arrow-accent)" />
+  <circle cx="644" cy="105" r="3.5" fill="#216f52" />
+  <rect x="541" y="77" width="80" height="20" rx="10" fill="#e5f1e8" />
+  <text x="581" y="91" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#216f52">主动外连 WS</text>
+  <text x="581" y="124" text-anchor="middle" class="sans" font-size="10.5" fill="#66746b">无需开端口</text>
+
+  <!-- ==================== 3. TARGET DEVICE GROUP ==================== -->
+  <rect x="634" y="26" width="262" height="288" rx="16" fill="#eef4ef" stroke="#b9cbbd" stroke-width="1.3" stroke-dasharray="5 4" />
+  <text x="650" y="47" class="sans" font-size="11.5" font-weight="600" fill="#216f52">目标设备 · macOS / Linux / Windows</text>
+
+  <!-- Connector Card -->
+  <g filter="url(#card-shadow)">
+    <rect x="650" y="60" width="230" height="90" rx="12" fill="#ffffff" stroke="#dce5dc" stroke-width="1.2" />
+  </g>
+  <!-- Connector Icon -->
+  <rect x="666" y="76" width="32" height="32" rx="8" fill="#e5f1e8" />
+  <g transform="translate(674, 84)" fill="none" stroke="#216f52" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 3 5 L 7 9 L 3 13" />
+    <line x1="9" y1="13" x2="14" y2="13" />
+  </g>
+  <text x="708" y="90" class="sans" font-size="14.5" font-weight="700" fill="#1b2a22">Connector</text>
+  <text x="708" y="107" class="sans" font-size="11.5" fill="#66746b">轻量设备代理 (Go)</text>
+  <text x="666" y="135" class="sans" font-size="11" fill="#66746b">短期 X.509 证书认证 · 自动重连</text>
+
+  <!-- Connector <-> tmux Arrow -->
+  <line x1="765" y1="156" x2="765" y2="184" stroke="#6d8274" stroke-width="1.6" marker-start="url(#arrow-muted)" marker-end="url(#arrow-muted)" />
+  <text x="776" y="174" class="mono" font-size="10.5" fill="#66746b">PTY / ConPTY</text>
+
+  <!-- Terminal / tmux Dark Card -->
+  <g filter="url(#card-shadow)">
+    <rect x="650" y="190" width="230" height="106" rx="12" fill="#111b16" stroke="#274433" stroke-width="1.3" />
+  </g>
+  <!-- Window Dots + Title -->
+  <circle cx="666" cy="207" r="3.2" fill="#b34247" opacity="0.85" />
+  <circle cx="677" cy="207" r="3.2" fill="#c99a45" opacity="0.85" />
+  <circle cx="688" cy="207" r="3.2" fill="#4f9d73" opacity="0.85" />
+  <text x="866" y="211" text-anchor="end" class="mono" font-size="11" fill="#9bdeb0">tmux / psmux</text>
+
+  <line x1="662" y1="221" x2="868" y2="221" stroke="#22352a" stroke-width="1" />
+
+  <!-- Terminal Mock Lines -->
+  <text x="666" y="244" class="mono" font-size="12" fill="#9bdeb0">$</text>
+  <text x="678" y="244" class="mono" font-size="12" fill="#e8f4eb">claude / codex / shell</text>
+  <circle cx="669" cy="268" r="3.5" fill="#9bdeb0" />
+  <text x="680" y="272" class="sans" font-size="11.5" fill="#a0b1a3">会话常驻目标设备 · 关页不中断</text>
+</svg>

@@ -1,30 +1,52 @@
 <div align="center">
 
-<img src="apps/web/public/sinthmux-mark.png" alt="SinthMux" width="96" />
+<img src="apps/web/public/sinthmux-mark.png" alt="SinthMux" width="84" />
 
 <h1>SinthMux</h1>
 
-<p><strong>一个浏览器，接续每台设备上的终端工作</strong></p>
+<p>把你各台机器上的 tmux 收进一个浏览器，关掉页面任务照跑，换台设备也能接着看。</p>
 
-<p>把 Mac、Windows、Linux 和云服务器上的 tmux 会话收进一个网页。任务留在原设备上运行，关掉网页也能随时回来接着做。</p>
+<p>
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#工作原理">工作原理</a> ·
+  <a href="OPERATIONS.md">运维与公网部署</a> ·
+  <a href="harness.md">开发文档</a> ·
+  <a href="https://github.com/Absinthe-yl/SinthMux/issues">Issues</a>
+</p>
 
-<p><a href="#快速开始">快速开始</a> · <a href="#部署方式">部署方式</a> · <a href="OPERATIONS.md">运维与细节</a> · <a href="harness.md">开发文档</a> · <a href="https://github.com/Absinthe-yl/SinthMux/issues">问题反馈</a></p>
+<!-- TODO: 替换为桌面端主界面截图（建议 16:10，展示左侧设备/会话列表 + 右侧终端运行画面） -->
+<img src="assets/workbench.png" alt="SinthMux 工作台界面" width="900" />
 
 </div>
 
-## 核心能力
+## 这是什么
 
-| | 能做什么 |
-| --- | --- |
-| 🕒 **任务不中断** | 会话由目标机器上的 tmux 保存，关闭网页或短暂断网都不影响程序运行。 |
-| 🌐 **多设备一个页面** | 查看设备在线状态和会话列表，创建、重命名、进入或关闭会话。 |
-| ⚡ **一条命令接入** | 网页生成一次性接入命令，设备代理主动外连 Hub，无需开放入站端口。 |
-| 👥 **空间与权限** | 用登录令牌或 GitHub 登录，按空间组织设备和成员，用角色控制操作。 |
-| 💻 **不改变原有习惯** | 网页里是完整交互式终端；同一个会话也能在目标机器的系统终端中接续。 |
+如果你经常在公司电脑、家里台式机、云服务器之间切来切去，或者在远端挂着 Claude Code / Codex 这类长跑终端任务，SinthMux 做的事很简单：
+
+- **关网页不丢现场**：会话托管在目标机器的 `tmux`（Windows 为 `psmux`）里，断网、合盖或换设备重新打开就能无缝接回，本机终端也能同时 attach。
+- **不用开端口、不用配内网穿透**：在目标机器跑一条网页生成的一次性命令，设备代理会主动外连 Hub。
+- **多设备、多空间管理**：支持 macOS、Linux 和 Windows；支持登录令牌与 GitHub 登录，按空间隔离设备并分配角色权限。
+- **手机上也能盯进度**：适配触屏输入与快捷键栏，支持文件直传回填路径、终端输出导出和会话提醒。
+
+<!-- TODO: 替换为两张细节截图（例如：左图「添加设备弹窗」、右图「手机端终端界面」） -->
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/add-device.png" alt="一条命令接入设备" />
+      <br />
+      <sub>网页生成一次性命令，设备主动外连</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/mobile.png" alt="移动端界面" />
+      <br />
+      <sub>手机浏览器随时查看与操作</sub>
+    </td>
+  </tr>
+</table>
 
 ## 快速开始
 
-需要 Git、Docker Compose、curl 和 openssl：
+需要 `git`、`docker compose`、`curl`、`openssl`：
 
 ```bash
 git clone https://github.com/Absinthe-yl/SinthMux.git
@@ -32,50 +54,50 @@ cd SinthMux
 ./scripts/docker-up.sh
 ```
 
-1. 打开 [http://127.0.0.1:5173](http://127.0.0.1:5173)
-2. 用初始令牌登录：`cat deploy/.bootstrap-token`（24 小时有效）
-3. 点击 **添加设备**，按目标机器的系统执行生成的接入命令
-4. 设备上线后，展开 **会话** 进入终端
+1. 浏览器打开 [http://127.0.0.1:5173](http://127.0.0.1:5173)，用 `cat deploy/.bootstrap-token` 输出的初始令牌登录（24 小时有效，登录后建议在「登录令牌」里新建常用令牌）。
+2. 点击 **添加设备**，把生成的接入命令复制到目标机器执行。
+3. 设备上线后，直接新建或进入已有会话。
 
-登录后建议在 **登录令牌** 里创建自己的常用令牌（90 天有效，只显示一次）。默认配置只允许本机访问；要从其他设备或公网使用，见 [OPERATIONS.md](OPERATIONS.md)。
+> 源码单机运行：`make quickstart`（需 Go 1.25+、Node.js 20+）。公网多设备部署与 HTTPS 配置见 [OPERATIONS.md](OPERATIONS.md)。
 
-## 它如何工作
+## 工作原理
 
-```text
-浏览器 ── HTTP / WebSocket ──▶ Hub ◀── 设备代理的出站连接 ──▶ tmux ──▶ 你的程序
-                              │
-                              └── PostgreSQL：用户、空间、设备、证书与令牌
-```
+<p align="center">
+  <img src="assets/architecture.svg" alt="SinthMux 架构图" width="900" />
+</p>
 
-Hub 提供网页 API、设备管理和终端中继，设备代理运行在目标机器上调用 tmux。进入终端使用短期一次性票据，断线后重新取票附着到原会话。Hub 是可信中继，可以看到终端数据，当前不提供端到端加密。
+Connector 运行在目标机器上，主动向 Hub 建立长连接，因此设备不需要公网 IP 或入站端口。浏览器进入终端时签发短期一次性票据，断线后自动重新附着到原会话。
 
-## 部署方式
-
-| 方式 | 适合 |
-| --- | --- |
-| Docker Compose | 本机启动 Web、Hub 和 PostgreSQL：`./scripts/docker-up.sh` |
-| 源码运行 | 单机试用或开发：`make quickstart`（需 Go 1.25+、Node.js 20+） |
-| 公网多设备 | 自行配置 HTTPS 入口并设置 `SINTHMUX_PUBLIC_URL` |
+> **说明**：Hub 作为可信中继转发终端数据，当前不提供端到端加密。
 
 ## 常见问题
 
-**关闭网页会结束终端里的任务吗？** 不会。任务在目标机器的 tmux 会话里运行，重新进入即可继续。
+<details>
+<summary>支持哪些系统？</summary>
 
-**设备需要公网 IP 或开放端口吗？** 不需要。设备代理主动连接 Hub，公网使用只需 Hub 有 HTTPS 入口。
+macOS 11+、Linux、Windows 10 1809+ / Windows 11（x86-64 与 ARM64）。Windows 端使用 `psmux`，需 3.4.0 及以上版本。
 
-**忘了登录令牌怎么办？** 先找密码管理器里保存的令牌；都不在时，由部署者运行 `./scripts/recovery-token.sh` 签发一个 24 小时的恢复令牌。
+</details>
 
-**支持哪些系统？** macOS 11+、Linux、Windows 10 1809+ / Windows 11，x86-64 与 ARM64。Windows 使用 psmux，需要 3.4.0 或更新版本。
+<details>
+<summary>关掉网页会中断正在跑的任务吗？</summary>
 
-更多问题（删除空间、在本机接续会话、更新已接入设备）见 [OPERATIONS.md](OPERATIONS.md)。
+不会。进程运行在目标机器的 `tmux` / `psmux` 会话里，重新打开网页或直接在本机终端 attach 都可以继续。
 
-## 参与开发
+</details>
 
-Hub 与设备代理使用 Go，网页使用 React、TypeScript 和 xterm.js。模块划分与调用链见 [harness.md](harness.md)。
+<details>
+<summary>忘了登录令牌怎么办？</summary>
+
+部署者在服务端执行 `./scripts/recovery-token.sh` 可签发一个 24 小时有效的恢复令牌。更多运维操作（删除空间、升级设备代理等）见 [OPERATIONS.md](OPERATIONS.md)。
+
+</details>
+
+## 开发
+
+Hub 与设备代理使用 Go，前端为 React + TypeScript + xterm.js，架构与调用链见 [harness.md](harness.md)。
 
 ```bash
-make test   # Go 测试与 Web 类型检查
-make build  # Go 与 Web 生产构建
+make test   # Go 测试 + Web 类型检查（设置 SINTHMUX_TEST_DATABASE_URL 可跑 PG 集成测试）
+make build  # 生产构建
 ```
-
-设置 `SINTHMUX_TEST_DATABASE_URL` 后，测试还会运行 PostgreSQL 集成用例。欢迎通过 [Issues](https://github.com/Absinthe-yl/SinthMux/issues) 反馈问题或提出建议。
