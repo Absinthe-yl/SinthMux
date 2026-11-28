@@ -14,7 +14,6 @@
   <a href="https://github.com/Absinthe-yl/SinthMux/issues">Issues</a>
 </p>
 
-<!-- TODO: 替换为桌面端主界面截图（建议 16:10，展示左侧设备/会话列表 + 右侧终端运行画面） -->
 <img src="assets/workbench.png" alt="SinthMux 工作台界面" width="900" />
 
 </div>
@@ -28,16 +27,15 @@
 - **多设备、多空间管理**：支持 macOS、Linux 和 Windows；支持登录令牌与 GitHub 登录，按空间隔离设备并分配角色权限。
 - **手机上也能盯进度**：适配触屏输入与快捷键栏，支持文件直传回填路径、终端输出导出和会话提醒。
 
-<!-- TODO: 替换为两张细节截图（例如：左图「添加设备弹窗」、右图「手机端终端界面」） -->
 <table>
   <tr>
-    <td width="50%" align="center">
+    <td width="68%" align="center" valign="middle">
       <img src="assets/add-device.png" alt="一条命令接入设备" />
       <br />
       <sub>网页生成一次性命令，设备主动外连</sub>
     </td>
-    <td width="50%" align="center">
-      <img src="assets/mobile.png" alt="移动端界面" />
+    <td width="32%" align="center" valign="middle">
+      <img src="assets/mobile.jpg" alt="移动端界面" width="220" />
       <br />
       <sub>手机浏览器随时查看与操作</sub>
     </td>
