@@ -145,8 +145,33 @@ func TestCodexAdapterParsing(t *testing.T) {
 	ev1 := adapter.parseLine([]byte(`{"type":"event_msg","payload":{"type":"user_message","message":"检查构建"}}`), &seq)
 	ev2 := adapter.parseLine([]byte(`{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":"{\"cmd\":\"go test ./...\"}"}}`), &seq)
 	ev3 := adapter.parseLine([]byte(`{"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"ok"}}`), &seq)
-	if len(ev1) != 1 || ev1[0].Kind != "user" || len(ev2) != 1 || ev2[0].Kind != "tool_call" || len(ev3) != 1 || ev3[0].Kind != "tool_result" {
-		t.Fatalf("unexpected codex parse: %+v %+v %+v", ev1, ev2, ev3)
+	ev4 := adapter.parseLine([]byte(`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"你好"}]}}`), &seq)
+	ev5 := adapter.parseLine([]byte(`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"你好！有什么需要我帮你处理的？"}]}}`), &seq)
+	if len(ev1) != 1 || ev1[0].Kind != "user" || len(ev2) != 1 || ev2[0].Kind != "tool_call" || len(ev3) != 1 || ev3[0].Kind != "tool_result" || len(ev4) != 1 || ev4[0].Kind != "user" || ev4[0].Text != "你好" || len(ev5) != 1 || ev5[0].Kind != "assistant" {
+		t.Fatalf("unexpected codex parse: %+v %+v %+v %+v %+v", ev1, ev2, ev3, ev4, ev5)
+	}
+}
+
+func TestSameCWDDisambiguatesCodexOverClaude(t *testing.T) {
+	tmp := t.TempDir()
+	cwd := filepath.Join(tmp, "home")
+	_ = os.MkdirAll(cwd, 0o755)
+	chatRoot := filepath.Join(tmp, "logs")
+	_ = os.MkdirAll(filepath.Join(chatRoot, "claude"), 0o755)
+	_ = os.MkdirAll(filepath.Join(chatRoot, "codex"), 0o755)
+	t.Setenv("SINTHMUX_AGENT_CHAT_DIR", chatRoot)
+
+	_ = os.WriteFile(filepath.Join(chatRoot, "claude", "c.jsonl"), []byte(`{"type":"user","cwd":`+mustJSON(cwd)+`,"message":{"role":"user","content":"from claude"}}`+"\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(chatRoot, "codex", "x.jsonl"), []byte(`{"type":"session_meta","payload":{"cwd":`+mustJSON(cwd)+`}}`+"\n"+`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"from codex"}]}}`+"\n"), 0o600)
+
+	origInfo, origScreen := queryPaneInfo, queryPaneScreen
+	queryPaneInfo = func(_ context.Context, _ string) (paneInfo, error) { return paneInfo{CWD: cwd, Command: "node"}, nil }
+	queryPaneScreen = func(_ context.Context, _ string) string { return ">_ OpenAI Codex (v0.165.0)\n> Ask Codex to do anything" }
+	t.Cleanup(func() { queryPaneInfo, queryPaneScreen = origInfo, origScreen })
+
+	found, err := discoverSessionChat(context.Background(), "work")
+	if err != nil || found.adapter == nil || found.adapter.kind() != "codex" {
+		t.Fatalf("expected codex adapter, got %+v err=%v", found, err)
 	}
 }
 

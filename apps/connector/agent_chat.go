@@ -167,7 +167,7 @@ func jsonlMatchesCWD(path, wantCWD string) bool {
 	}
 	defer file.Close()
 	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 16<<10), 512<<10)
+	scanner.Buffer(make([]byte, 0, 64<<10), maxChatLineBytes)
 	want := normalizeCWD(wantCWD)
 	for i := 0; i < 8 && scanner.Scan(); i++ {
 		var probe struct {
@@ -258,7 +258,7 @@ func looksLikeClaudeFile(path string) bool {
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 8<<10), 256<<10)
+	sc.Buffer(make([]byte, 0, 64<<10), maxChatLineBytes)
 	for i := 0; i < 5 && sc.Scan(); i++ {
 		var entry struct {
 			Type string `json:"type"`
@@ -419,7 +419,7 @@ func looksLikeCodexFile(path string) bool {
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 8<<10), 256<<10)
+	sc.Buffer(make([]byte, 0, 64<<10), maxChatLineBytes)
 	for i := 0; i < 5 && sc.Scan(); i++ {
 		var entry struct {
 			Type string `json:"type"`
@@ -485,6 +485,20 @@ func (codexAdapter) parseLine(raw []byte, seq *int64) []protocol.ChatEvent {
 			return nil
 		}
 		switch item.Type {
+		case "message":
+			if item.Role != "user" && item.Role != "assistant" {
+				return nil
+			}
+			body := strings.TrimSpace(extractBlockText(item.Content))
+			if body == "" || strings.HasPrefix(body, "<environment_context>") || strings.HasPrefix(body, "# AGENTS.md") {
+				return nil
+			}
+			*seq++
+			kind := "assistant"
+			if item.Role == "user" {
+				kind = "user"
+			}
+			return []protocol.ChatEvent{{Seq: *seq, TS: ts, Kind: kind, Role: item.Role, Text: truncateUTF8(body, protocol.MaxChatToolResultBytes)}}
 		case "function_call", "custom_tool_call":
 			*seq++
 			summary, diff := summarizeToolInput(item.Name, []byte(item.Arguments))
@@ -640,15 +654,77 @@ type discoveredChat struct {
 	cwd       string
 }
 
+// queryPaneScreen is a variable so unit tests can stub visible screen inspection.
+var queryPaneScreen = func(ctx context.Context, session string) string {
+	out, err := runTmux(ctx, "capture-pane", "-p", "-t", paneTarget(session))
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+func detectPaneAgentHint(ctx context.Context, session string, info paneInfo) string {
+	cmd := strings.ToLower(info.Command)
+	if strings.Contains(cmd, "codex") {
+		return "codex"
+	}
+	if strings.Contains(cmd, "claude") {
+		return "claude"
+	}
+	screen := strings.ToLower(queryPaneScreen(ctx, session))
+	hasCodex := strings.Contains(screen, "openai codex") || strings.Contains(screen, "ask codex")
+	hasClaude := strings.Contains(screen, "claude code") || strings.Contains(screen, "auto mode")
+	if hasCodex && !hasClaude {
+		return "codex"
+	}
+	if hasClaude && !hasCodex {
+		return "claude"
+	}
+	sess := strings.ToLower(session)
+	if strings.Contains(sess, "codex") {
+		return "codex"
+	}
+	if strings.Contains(sess, "claude") {
+		return "claude"
+	}
+	return ""
+}
+
 func discoverSessionChat(ctx context.Context, session string) (discoveredChat, error) {
 	info, err := queryPaneInfo(ctx, session)
 	if err != nil {
 		return discoveredChat{}, err
 	}
-	for _, adapter := range chatAdapters {
-		if p, sid, ok := adapter.discover(info.CWD); ok {
-			return discoveredChat{adapter: adapter, filePath: p, sessionID: sid, cwd: info.CWD}, nil
+	hint := detectPaneAgentHint(ctx, session, info)
+	if hint != "" {
+		for _, adapter := range chatAdapters {
+			if adapter.kind() != hint {
+				continue
+			}
+			if p, sid, ok := adapter.discover(info.CWD); ok {
+				return discoveredChat{adapter: adapter, filePath: p, sessionID: sid, cwd: info.CWD}, nil
+			}
 		}
+	}
+	// No explicit hint (or hinted adapter has no log yet): pick the most recently updated log across all adapters.
+	var best discoveredChat
+	var bestMod time.Time
+	for _, adapter := range chatAdapters {
+		p, sid, ok := adapter.discover(info.CWD)
+		if !ok {
+			continue
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if best.adapter == nil || fi.ModTime().After(bestMod) {
+			best = discoveredChat{adapter: adapter, filePath: p, sessionID: sid, cwd: info.CWD}
+			bestMod = fi.ModTime()
+		}
+	}
+	if best.adapter != nil {
+		return best, nil
 	}
 	return discoveredChat{cwd: info.CWD}, nil
 }
