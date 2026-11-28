@@ -13,3 +13,5 @@ deploy/.env.local
 deploy/.broker.env.local
 deploy/.bootstrap-token
 deploy/bundles/
+deploy/.mihomo/
+deploy/*.local.yml
