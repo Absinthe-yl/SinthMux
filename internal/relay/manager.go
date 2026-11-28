@@ -189,6 +189,10 @@ func (m *Manager) RevokeWith(id string, onDisconnect func()) {
 }
 
 func (m *Manager) OpenStream(ctx context.Context, deviceID, session string, cols, rows uint16) (string, <-chan protocol.Envelope, func(), error) {
+	return m.OpenStreamKind(ctx, deviceID, session, protocol.StreamKindTerminal, cols, rows)
+}
+
+func (m *Manager) OpenStreamKind(ctx context.Context, deviceID, session, kind string, cols, rows uint16) (string, <-chan protocol.Envelope, func(), error) {
 	idBytes := make([]byte, 16)
 	if _, err := rand.Read(idBytes); err != nil {
 		return "", nil, nil, err
@@ -213,7 +217,7 @@ func (m *Manager) OpenStream(ctx context.Context, deviceID, session string, cols
 		defer cancel()
 		_ = connector.send(closeCtx, protocol.Envelope{Version: protocol.Version, Type: protocol.MessageStreamClose, StreamClose: &protocol.StreamClose{StreamID: id}})
 	}
-	if err := connector.send(ctx, protocol.Envelope{Version: protocol.Version, Type: protocol.MessageStreamOpen, StreamOpen: &protocol.StreamOpen{StreamID: id, Session: session, Cols: cols, Rows: rows}}); err != nil {
+	if err := connector.send(ctx, protocol.Envelope{Version: protocol.Version, Type: protocol.MessageStreamOpen, StreamOpen: &protocol.StreamOpen{StreamID: id, Session: session, Kind: kind, Cols: cols, Rows: rows}}); err != nil {
 		closeStream()
 		return "", nil, nil, err
 	}

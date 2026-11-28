@@ -29,6 +29,12 @@ const (
 	CapabilityFileUpload     = "file.upload.v1"
 	CapabilityTerminalExport = "terminal.export.v1"
 	CapabilitySessionNotify  = "session.notify.v1"
+	CapabilityAgentChat      = "agent.chat.v1"
+)
+
+const (
+	StreamKindTerminal = "terminal"
+	StreamKindChat     = "chat"
 )
 
 // TransferChunkSize is the largest raw payload in one upload or export RPC.
@@ -36,11 +42,15 @@ const (
 // WebSocket read limit on both sides.
 const TransferChunkSize = 32 << 10
 
-// Upload and notification bounds shared by the Hub, connector and tests.
+// Upload, chat and notification bounds shared by the Hub, connector and tests.
 const (
 	MaxUploadSize          = 20 << 20
 	MaxNotificationMessage = 200
 	MaxNotifications       = 200
+	MaxChatFrameBytes      = 24 << 10
+	MaxChatToolResultBytes = 8 << 10
+	DefaultChatHistory     = 50
+	MaxChatHistory         = 100
 )
 
 type Envelope struct {
@@ -89,6 +99,7 @@ type RPCRequest struct {
 	Name     string           `json:"name,omitempty"`
 	NewName  string           `json:"newName,omitempty"`
 	Transfer *TransferRequest `json:"transfer,omitempty"`
+	Chat     *ChatRequest     `json:"chat,omitempty"`
 }
 
 type RPCResponse struct {
@@ -98,6 +109,58 @@ type RPCResponse struct {
 	ErrorCode string          `json:"errorCode,omitempty"`
 	Name      string          `json:"name,omitempty"`
 	Transfer  *TransferResult `json:"transfer,omitempty"`
+	Chat      *ChatResult     `json:"chat,omitempty"`
+}
+
+// ChatRequest carries parameters for agent.chat.probe and agent.chat.history RPCs.
+type ChatRequest struct {
+	Before int64 `json:"before,omitempty"`
+	Limit  int   `json:"limit,omitempty"`
+}
+
+// ChatResult carries responses for agent.chat.probe and agent.chat.history RPCs.
+type ChatResult struct {
+	Available  bool        `json:"available"`
+	AgentKind  string      `json:"agentKind,omitempty"`
+	SessionID  string      `json:"sessionId,omitempty"`
+	CWD        string      `json:"cwd,omitempty"`
+	Events     []ChatEvent `json:"events,omitempty"`
+	NextCursor int64       `json:"nextCursor,omitempty"`
+	HasMore    bool        `json:"hasMore,omitempty"`
+}
+
+// ChatTool describes a structured tool invocation or result from an AI Agent.
+type ChatTool struct {
+	ID        string `json:"id,omitempty"`
+	Name      string `json:"name"`
+	Summary   string `json:"summary,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	RawBytes  int    `json:"rawBytes,omitempty"`
+}
+
+// ChatDiff describes a file edit diff emitted by an AI Agent.
+type ChatDiff struct {
+	Path  string `json:"path"`
+	Hunks string `json:"hunks"`
+}
+
+// ChatEvent is a normalized structured conversation event streamed from a
+// sidecar Agent session log (e.g. Claude Code or Codex CLI JSONL).
+type ChatEvent struct {
+	Seq  int64     `json:"seq"`
+	TS   int64     `json:"ts,omitempty"`
+	Kind string    `json:"kind"` // user | assistant | thinking | tool_call | tool_result | diff | approval | status
+	Role string    `json:"role,omitempty"`
+	Text string    `json:"text,omitempty"`
+	Tool *ChatTool `json:"tool,omitempty"`
+	Diff *ChatDiff `json:"diff,omitempty"`
+}
+
+// ChatEventBatch is JSON-encoded into StreamData.Data for chat streams.
+type ChatEventBatch struct {
+	AgentKind string      `json:"agentKind,omitempty"`
+	Reset     bool        `json:"reset,omitempty"`
+	Events    []ChatEvent `json:"events"`
 }
 
 // TransferRequest carries the arguments of file.upload.* and terminal.export.* RPCs.
@@ -152,6 +215,7 @@ type TmuxSession struct {
 type StreamOpen struct {
 	StreamID string `json:"streamId"`
 	Session  string `json:"session"`
+	Kind     string `json:"kind,omitempty"`
 	Cols     uint16 `json:"cols"`
 	Rows     uint16 `json:"rows"`
 }

@@ -1,7 +1,7 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { ArrowLeft, CornerDownLeft, Download, Keyboard, Maximize2, Minus, Plus, RotateCw, Upload } from "lucide-react";
+import { ArrowLeft, CornerDownLeft, Download, Keyboard, Maximize2, MessageSquare, Minus, Plus, RotateCw, TerminalSquare, Upload } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import { APIError } from "./api";
 import { useAPI } from "./QueryScope";
@@ -10,6 +10,10 @@ import { stateText, TerminalConnection, type ConnectionState } from "./terminalC
 import { keepCompositionVisible } from "./imeAnchor";
 import { attachMobileInput } from "./mobileInput";
 import { consumeModifiers, keySequence, modifyText, nextModifier, noModifiers, type Modifiers, type SpecialKey } from "./terminalKeys";
+import { formatComposerPayload, type ChatProbeResult, type ViewMode } from "./chat";
+import ChatComposer from "./ChatComposer";
+import ChatView from "./ChatView";
+import NotifyBanner, { type SessionNotice } from "./NotifyBanner";
 
 // Phones and tablets: touch input, or a narrow screen where a hardware keyboard is unlikely.
 const touchDevice = typeof matchMedia === "function" && matchMedia("(pointer: coarse), (max-width: 600px)").matches;
@@ -81,7 +85,27 @@ const keyGroups: { id: string; label: string; keys: BarKey[] }[] = [
   ] }
 ];
 
-export default function TerminalView({ deviceId, deviceName, session, theme, capabilities, onBack }: { deviceId: string; deviceName: string; session: string; theme: "light" | "dark"; capabilities: string[]; onBack: () => void }) {
+export default function TerminalView({
+  deviceId,
+  deviceName,
+  session,
+  theme,
+  capabilities,
+  notification,
+  readOnly,
+  onDismissNotification,
+  onBack,
+}: {
+  deviceId: string;
+  deviceName: string;
+  session: string;
+  theme: "light" | "dark";
+  capabilities: string[];
+  notification?: SessionNotice;
+  readOnly?: boolean;
+  onDismissNotification?: () => void;
+  onBack: () => void;
+}) {
   const { request, uploadFile, downloadHistory } = useAPI();
   const host = useRef<HTMLDivElement>(null);
   const page = useRef<HTMLElement>(null);
@@ -92,12 +116,53 @@ export default function TerminalView({ deviceId, deviceName, session, theme, cap
   const [connection, setConnection] = useState<ConnectionState>({ kind: "connecting", reconnect: false });
   const connectionRef = useRef<TerminalConnection | null>(null);
   const transferBusy = useRef(false);
+  const [composerBusy, setComposerBusy] = useState(false);
   const uploadRef = useRef<(files: File[]) => void>(() => {});
   const fileInput = useRef<HTMLInputElement>(null);
   const [transfer, setTransfer] = useState("");
   const [exportOpen, setExportOpen] = useState(false);
-  const canUpload = capabilities.includes("file.upload.v1");
+  const canUpload = capabilities.includes("file.upload.v1") && !readOnly;
   const canExport = capabilities.includes("terminal.export.v1");
+  const canChatCap = capabilities.includes("agent.chat.v1");
+  const modePrefKey = touchDevice ? "sinthmux-view-mode-mobile" : "sinthmux-view-mode-desktop";
+  const [chatProbe, setChatProbe] = useState<ChatProbeResult>({ available: false });
+  const [preferredMode, setPreferredMode] = useState<ViewMode>(() => (readPref(modePrefKey) === "chat" ? "chat" : "cli"));
+  const viewMode: ViewMode = chatProbe.available ? preferredMode : "cli";
+  const [showComposer, setShowComposer] = useState<boolean>(() => readPref("sinthmux-composer-open") !== "0");
+  const [dismissedAt, setDismissedAt] = useState<number>(0);
+
+  useEffect(() => {
+    if (!canChatCap) {
+      setChatProbe({ available: false });
+      return;
+    }
+    let active = true;
+    void request<ChatProbeResult>(
+      `/api/v1/devices/${encodeURIComponent(deviceId)}/sessions/${encodeURIComponent(session)}/chat/probe`,
+    )
+      .then((res) => { if (active) setChatProbe(res); })
+      .catch(() => { if (active) setChatProbe({ available: false }); });
+    return () => { active = false; };
+  }, [canChatCap, deviceId, session, request]);
+
+  const setViewMode = (next: ViewMode) => {
+    setPreferredMode(next);
+    writePref(modePrefKey, next);
+  };
+
+  useEffect(() => {
+    writePref("sinthmux-composer-open", showComposer ? "1" : "0");
+    fitRef.current();
+  }, [showComposer]);
+
+  useEffect(() => {
+    if (viewMode === "cli") {
+      requestAnimationFrame(() => {
+        fitRef.current();
+        if (!touchDevice) terminal.current?.focus();
+      });
+    }
+  }, [viewMode]);
   // Upload/export messages replace the connection state for a few seconds.
   useEffect(() => {
     if (!transfer || transfer.startsWith("上传 ") || transfer.startsWith("正在导出")) return;
@@ -287,13 +352,50 @@ export default function TerminalView({ deviceId, deviceName, session, theme, cap
     sendRef.current(`${command}\r`);
     setCommand("");
   };
+  const sendComposer = async (text: string, files: File[]) => {
+    if (readOnly) return;
+    setComposerBusy(true);
+    const paths: string[] = [];
+    try {
+      if (files.length > 0 && canUpload) {
+        if (transferBusy.current) { setTransfer("上一个上传还没完成"); return; }
+        transferBusy.current = true;
+        try {
+          for (const [index, file] of files.entries()) {
+            const label = files.length > 1 ? `${file.name}（${index + 1}/${files.length}）` : file.name;
+            setTransfer(`上传 ${label} 0%`);
+            const result = await uploadFile(deviceId, file, (fraction) => setTransfer(`上传 ${label} ${Math.floor(fraction * 100)}%`));
+            paths.push(result.path);
+          }
+          setTransfer(`已上传 ${paths.length} 个文件`);
+        } finally {
+          transferBusy.current = false;
+        }
+      }
+      const payload = formatComposerPayload(text, paths, terminal.current?.modes.bracketedPasteMode ?? false);
+      if (payload) sendRef.current(payload);
+    } catch (error) {
+      setTransfer(error instanceof Error ? error.message : "发送失败");
+    } finally {
+      setComposerBusy(false);
+    }
+  };
+  const activeNotice = notification && notification.at !== dismissedAt ? notification : undefined;
+  const dismissNotice = () => {
+    if (notification) setDismissedAt(notification.at);
+    onDismissNotification?.();
+  };
   const modifierLabel = (name: keyof Modifiers) => mods[name] === "lock" ? "已锁定" : mods[name] === "once" ? "作用于下一个键" : "未启用";
   const changeFont = (step: number) => setFontSize((size) => fontSizes[Math.min(fontSizes.length - 1, Math.max(0, fontSizes.indexOf(size) + step))]);
 
-  return <section className={`terminal-page${showKeys ? " with-keys" : ""}`} ref={page} aria-label={`${session} 终端`}>
+  return <section className={`terminal-page${showKeys && viewMode === "cli" ? " with-keys" : ""}`} ref={page} aria-label={`${session} 终端`}>
     <div className="terminal-toolbar">
       <button className="terminal-back" type="button" onClick={onBack}><ArrowLeft />返回会话</button>
       <div className="terminal-heading"><strong>{session}</strong><span>{deviceName}</span></div>
+      {canChatCap && <div className="mode-switch" role="tablist" aria-label="操控模式">
+        <button type="button" role="tab" aria-selected={viewMode === "cli"} data-testid="mode-cli" className={viewMode === "cli" ? "active" : ""} onClick={() => setViewMode("cli")}><TerminalSquare aria-hidden="true" />CLI</button>
+        <button type="button" role="tab" aria-selected={viewMode === "chat"} data-testid="mode-chat" className={viewMode === "chat" ? "active" : ""} disabled={!chatProbe.available} title={chatProbe.available ? `切换到聊天操控（${chatProbe.agentKind ?? "Agent"}）` : "当前会话未检测到受支持的 AI Agent 日志"} onClick={() => setViewMode("chat")}><MessageSquare aria-hidden="true" />聊天</button>
+      </div>}
       <span className="terminal-state" data-testid="terminal-state" data-state={connection.kind}>{transfer || stateText(connection)}</span>
       <div className="terminal-tools">
         {connection.kind !== "live" && connection.kind !== "connecting" && <button type="button" title="立即重连" aria-label="立即重连" data-testid="terminal-reconnect" onClick={() => { setTransfer(""); connectionRef.current?.reconnectNow(); }}><RotateCw /></button>}
@@ -305,14 +407,18 @@ export default function TerminalView({ deviceId, deviceName, session, theme, cap
             <button type="button" role="menuitem" data-testid="export-10000" onClick={() => void exportHistory("10000")}>最近 10000 行</button>
             <button type="button" role="menuitem" data-testid="export-all" onClick={() => void exportHistory("all")}>全部历史</button>
           </span>}</span>}
+        {viewMode === "cli" && <button type="button" title="对话输入栏" aria-label="对话输入栏" aria-pressed={showComposer} data-testid="toggle-composer" className={showComposer ? "active" : ""} onClick={() => setShowComposer((value) => !value)}><MessageSquare /></button>}
         <button type="button" title="缩小字号" aria-label="缩小字号" onClick={() => changeFont(-1)} disabled={fontSize === fontSizes[0]}><Minus /></button>
         <button type="button" title="放大字号" aria-label="放大字号" onClick={() => changeFont(1)} disabled={fontSize === fontSizes[fontSizes.length - 1]}><Plus /></button>
-        <button type="button" title="快捷键栏" aria-label="快捷键栏" aria-pressed={showKeys} className={showKeys ? "active" : ""} onClick={() => setShowKeys((value) => !value)}><Keyboard /></button>
-        <button className="terminal-expand" type="button" title="聚焦终端" aria-label="聚焦终端" onClick={() => terminal.current?.focus()}><Maximize2 /></button>
+        {viewMode === "cli" && <button type="button" title="快捷键栏" aria-label="快捷键栏" aria-pressed={showKeys} className={showKeys ? "active" : ""} onClick={() => setShowKeys((value) => !value)}><Keyboard /></button>}
+        {viewMode === "cli" && <button className="terminal-expand" type="button" title="聚焦终端" aria-label="聚焦终端" onClick={() => terminal.current?.focus()}><Maximize2 /></button>}
       </div>
     </div>
-    <div className="terminal-surface" ref={host} />
-    {showKeys && <div className="terminal-keys" role="toolbar" aria-label="终端快捷键">
+    {activeNotice && <NotifyBanner notification={activeNotice} readOnly={readOnly} onInject={(seq) => sendRef.current(seq)} onDismiss={dismissNotice} />}
+    <div className={`terminal-surface${viewMode === "chat" ? " hidden-pane" : ""}`} ref={host} />
+    {viewMode === "chat" && <ChatView deviceId={deviceId} session={session} agentKind={chatProbe.agentKind} onSwitchToCLI={() => setViewMode("cli")} />}
+    {(viewMode === "chat" || showComposer) && <ChatComposer canUpload={canUpload} readOnly={readOnly} busy={composerBusy} onSend={sendComposer} />}
+    {viewMode === "cli" && showKeys && <div className="terminal-keys" role="toolbar" aria-label="终端快捷键">
       <div className="key-tabs" role="tablist" aria-label="按键分组">
         {keyGroups.map((group) => <button key={group.id} type="button" role="tab" aria-selected={keyGroup === group.id} className={keyGroup === group.id ? "active" : ""} onPointerDown={keepFocus} onClick={() => setKeyGroup(group.id)}>{group.label}</button>)}
       </div>
@@ -321,10 +427,10 @@ export default function TerminalView({ deviceId, deviceName, session, theme, cap
         <span className="key-divider" aria-hidden="true" />
         {(keyGroups.find((group) => group.id === keyGroup) ?? keyGroups[0]).keys.map((item) => <button key={item.label} type="button" className={`key${"data" in item ? " shortcut" : ""}`} title={item.title} aria-label={item.title} onPointerDown={keepFocus} onClick={() => pressBarKey(item)}>{item.label}</button>)}
       </div>
-      <form className="command-line" onSubmit={sendCommand}>
+      {!showComposer && <form className="command-line" onSubmit={sendCommand}>
         <input value={command} onChange={(event) => setCommand(event.target.value)} placeholder="输入命令，回车发送（可用输入法和粘贴）" aria-label="输入命令" autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false} enterKeyHint="send" />
         <button type="submit" title="发送并回车" aria-label="发送并回车"><CornerDownLeft /></button>
-      </form>
+      </form>}
     </div>}
   </section>;
 }

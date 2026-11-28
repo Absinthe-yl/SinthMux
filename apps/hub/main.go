@@ -125,6 +125,7 @@ func main() {
 	sessionAPI := sessionHandler{manager: manager}
 	terminalAPI := relay.NewTerminalHandler(manager)
 	transferAPI := newTransferHandler(manager, registry)
+	chatAPI := chatHandler{manager: manager, registry: registry}
 	if authServer != nil {
 		public, _ := url.Parse(settings.PublicURL)
 		terminalAPI.OriginPattern = public.Host
@@ -133,6 +134,9 @@ func main() {
 			terminalAPI.LANOriginPattern = lan.Host
 		}
 		terminalAPI.ValidateGrant = func(ctx context.Context, grant relay.TerminalGrant) bool {
+			if grant.ReadOnly {
+				return authServer.Store.ChatAllowed(ctx, grant.UserID, grant.DeviceID, grant.SpaceID, grant.SessionHash)
+			}
 			return authServer.Store.TerminalAllowed(ctx, grant.UserID, grant.DeviceID, grant.SpaceID, grant.SessionHash)
 		}
 		authServer.Mount(router)
@@ -207,6 +211,30 @@ func main() {
 		r.Post("/api/v1/devices/{deviceId}/uploads", audited("input", "file.upload", transferAPI.upload))
 		r.Get("/api/v1/devices/{deviceId}/sessions/{sessionName}/scrollback", audited("input", "terminal.export", transferAPI.exportHistory))
 		r.Delete("/api/v1/devices/{deviceId}/sessions/{sessionName}/notification", audited("input", "session.notify.clear", transferAPI.clearNotification))
+		r.Get("/api/v1/devices/{deviceId}/sessions/{sessionName}/chat/probe", audited("list", "agent.chat.probe", chatAPI.probe))
+		r.Get("/api/v1/devices/{deviceId}/sessions/{sessionName}/chat/history", audited("list", "agent.chat.history", chatAPI.history))
+		r.Post("/api/v1/devices/{deviceId}/sessions/{sessionName}/chat/ticket", audited("list", "agent.chat.ticket", func(w http.ResponseWriter, r *http.Request) {
+			deviceID := chi.URLParam(r, "deviceId")
+			if !chatAPI.requireCapability(w, deviceID) {
+				return
+			}
+			var grant relay.TerminalGrant
+			if authServer != nil {
+				session, _ := auth.FromContext(r.Context())
+				spaceID, _, _ := authServer.Store.DeviceRole(r.Context(), session.User.ID, deviceID)
+				grant = relay.TerminalGrant{UserID: session.User.ID, SpaceID: spaceID, DeviceID: deviceID, SessionHash: session.IDHash, ReadOnly: true}
+			}
+			ticket, err := terminalAPI.IssueChatWithGrant(deviceID, chi.URLParam(r, "sessionName"), grant)
+			if err != nil {
+				status := http.StatusBadRequest
+				if err == relay.ErrOffline {
+					status = http.StatusServiceUnavailable
+				}
+				writeJSON(w, status, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"ticket": ticket})
+		}))
 		r.Post("/api/v1/devices/{deviceId}/sessions/{sessionName}/ticket", wrap("input", func(w http.ResponseWriter, r *http.Request) {
 			deviceID := chi.URLParam(r, "deviceId")
 			var grant relay.TerminalGrant
@@ -233,6 +261,7 @@ func main() {
 		register(router)
 	}
 	router.Handle("/ws/v1/terminal", terminalAPI)
+	router.Handle("/ws/v1/chat", terminalAPI)
 	connectorHandler := relay.ConnectorHandler{Registry: registry, Manager: manager, DevToken: settings.DevToken}
 	if authServer != nil {
 		connectorHandler.AuthenticateDevice = authServer.AuthenticateConnector

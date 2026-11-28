@@ -34,7 +34,7 @@ const (
 // capabilities lists what this connector build supports; the Hub and Web UI
 // show upload, export and notification controls only when advertised.
 func capabilities() []string {
-	result := []string{"device.info", "tmux.sessions.list", "tmux.sessions.manage", "terminal.stream", protocol.CapabilityFileUpload}
+	result := []string{"device.info", "tmux.sessions.list", "tmux.sessions.manage", "terminal.stream", protocol.CapabilityFileUpload, protocol.CapabilityAgentChat}
 	if exportHistory {
 		result = append(result, protocol.CapabilityTerminalExport)
 	}

@@ -21,6 +21,7 @@ import (
 type terminalTicket struct {
 	deviceID string
 	session  string
+	kind     string
 	expires  time.Time
 	grant    TerminalGrant
 }
@@ -30,6 +31,7 @@ type TerminalGrant struct {
 	SpaceID     string
 	DeviceID    string
 	SessionHash []byte
+	ReadOnly    bool
 }
 
 type TerminalHandler struct {
@@ -176,6 +178,15 @@ func (h *TerminalHandler) Issue(deviceID, session string) (string, error) {
 }
 
 func (h *TerminalHandler) IssueWithGrant(deviceID, session string, grant TerminalGrant) (string, error) {
+	return h.issueWithKind(deviceID, session, protocol.StreamKindTerminal, grant)
+}
+
+func (h *TerminalHandler) IssueChatWithGrant(deviceID, session string, grant TerminalGrant) (string, error) {
+	grant.ReadOnly = true
+	return h.issueWithKind(deviceID, session, protocol.StreamKindChat, grant)
+}
+
+func (h *TerminalHandler) issueWithKind(deviceID, session, kind string, grant TerminalGrant) (string, error) {
 	if !protocol.ValidSessionName(session) {
 		return "", ErrInvalidResponse
 	}
@@ -193,7 +204,7 @@ func (h *TerminalHandler) IssueWithGrant(deviceID, session string, grant Termina
 			delete(h.tickets, key)
 		}
 	}
-	h.tickets[ticketKey(ticket)] = terminalTicket{deviceID: deviceID, session: session, expires: time.Now().Add(45 * time.Second), grant: grant}
+	h.tickets[ticketKey(ticket)] = terminalTicket{deviceID: deviceID, session: session, kind: kind, expires: time.Now().Add(45 * time.Second), grant: grant}
 	h.mu.Unlock()
 	return ticket, nil
 }
@@ -277,7 +288,16 @@ func (h *TerminalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		workers.Wait()
 	}()
 	// 复核在 OpenStream 之前启动，打开流期间也必须及时关闭浏览器。
-	id, events, stop, err := h.Manager.OpenStream(ctx, item.deviceID, item.session, 80, 24)
+	isChat := item.kind == protocol.StreamKindChat
+	var (
+		id     string
+		events <-chan protocol.Envelope
+	)
+	if isChat {
+		id, events, stop, err = h.Manager.OpenStreamKind(ctx, item.deviceID, item.session, protocol.StreamKindChat, 0, 0)
+	} else {
+		id, events, stop, err = h.Manager.OpenStream(ctx, item.deviceID, item.session, 80, 24)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			closeBrowser(conn, websocket.StatusInternalError, err.Error(), h.writeTimeout())
@@ -309,6 +329,10 @@ func (h *TerminalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			var envelope protocol.Envelope
 			switch typeOfMessage {
 			case websocket.MessageBinary:
+				if isChat {
+					// Chat stream is strictly read-only; writes go through the input-gated terminal channel.
+					continue
+				}
 				envelope = protocol.Envelope{Version: protocol.Version, Type: protocol.MessageStreamData, StreamData: &protocol.StreamData{StreamID: id, Data: body}}
 			case websocket.MessageText:
 				var control struct {
@@ -333,7 +357,7 @@ func (h *TerminalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 					continue
 				}
-				if control.Type != "resize" || control.Cols == 0 || control.Rows == 0 {
+				if isChat || control.Type != "resize" || control.Cols == 0 || control.Rows == 0 {
 					continue
 				}
 				envelope = protocol.Envelope{Version: protocol.Version, Type: protocol.MessageStreamResize, StreamResize: &protocol.StreamResize{StreamID: id, Cols: control.Cols, Rows: control.Rows}}
@@ -361,7 +385,11 @@ func (h *TerminalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if envelope.StreamData == nil {
 					continue
 				}
-				if err := h.writeBrowser(ctx, conn, websocket.MessageBinary, envelope.StreamData.Data); err != nil {
+				frameType := websocket.MessageBinary
+				if isChat {
+					frameType = websocket.MessageText
+				}
+				if err := h.writeBrowser(ctx, conn, frameType, envelope.StreamData.Data); err != nil {
 					return
 				}
 			case protocol.MessageStreamClose:

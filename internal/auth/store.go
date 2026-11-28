@@ -750,7 +750,15 @@ func (s *Store) AuditEvents(ctx context.Context, spaceID string) ([]AuditEvent, 
 }
 
 func (s *Store) TerminalAllowed(ctx context.Context, userID, deviceID, spaceID string, sessionHash []byte) bool {
+	return s.streamAllowed(ctx, userID, deviceID, spaceID, sessionHash, "input")
+}
+
+func (s *Store) ChatAllowed(ctx context.Context, userID, deviceID, spaceID string, sessionHash []byte) bool {
+	return s.streamAllowed(ctx, userID, deviceID, spaceID, sessionHash, "list")
+}
+
+func (s *Store) streamAllowed(ctx context.Context, userID, deviceID, spaceID string, sessionHash []byte, action string) bool {
 	var role string
 	err := s.DB.QueryRowContext(ctx, `SELECT m.role FROM web_sessions w JOIN users u ON u.id=w.user_id JOIN memberships m ON m.user_id=u.id JOIN devices d ON d.space_id=m.space_id WHERE w.secret_hash=$1 AND w.user_id=$2 AND d.id=$3 AND d.space_id=$4 AND w.revoked_at IS NULL AND w.expires_at>now() AND w.last_used_at>now()-interval '12 hours' AND u.status='active' AND d.revoked_at IS NULL`, sessionHash, userID, deviceID, spaceID).Scan(&role)
-	return err == nil && Allowed(role, "input")
+	return err == nil && Allowed(role, action)
 }

@@ -149,6 +149,8 @@ func runWithRPC(parent context.Context, settings *config.Connector, refresh bool
 	}
 	streams := newTerminalStreams(send)
 	defer streams.closeAll()
+	chats := newChatStreams(send)
+	defer chats.closeAll()
 
 	hello := protocol.Envelope{Version: protocol.Version, Type: protocol.MessageConnectorHello, Hello: &protocol.ConnectorHello{DeviceID: settings.DeviceID, Name: settings.Name, Platform: runtime.GOOS, Architecture: runtime.GOARCH, ConnectorVersion: version, Capabilities: capabilities()}}
 	if err := send(hello); err != nil {
@@ -175,6 +177,7 @@ func runWithRPC(parent context.Context, settings *config.Connector, refresh bool
 		cancel()
 		_ = connection.CloseNow()
 		streams.closeAll()
+		chats.closeAll()
 		// 仅回收连接级协程。RPC 可能卡在不可取消的 OS I/O，不能阻止重连；
 		// 它们继续占用进程共享槽位，直到执行及旧连接的回包处理结束。
 		connectionWorkers.Wait()
@@ -201,10 +204,14 @@ func runWithRPC(parent context.Context, settings *config.Connector, refresh bool
 					return
 				}
 			case protocol.MessageStreamOpen:
-				streams.open(envelope.StreamOpen)
-				// Opening a session in the browser means the user has seen it.
-				if notices != nil && envelope.StreamOpen != nil {
-					go notices.clear(context.Background(), envelope.StreamOpen.Session)
+				if envelope.StreamOpen != nil && envelope.StreamOpen.Kind == protocol.StreamKindChat {
+					chats.open(envelope.StreamOpen)
+				} else {
+					streams.open(envelope.StreamOpen)
+					// Opening a session in the browser means the user has seen it.
+					if notices != nil && envelope.StreamOpen != nil {
+						go notices.clear(context.Background(), envelope.StreamOpen.Session)
+					}
 				}
 			case protocol.MessageStreamData:
 				streams.input(envelope.StreamData)
@@ -213,6 +220,7 @@ func runWithRPC(parent context.Context, settings *config.Connector, refresh bool
 			case protocol.MessageStreamClose:
 				if envelope.StreamClose != nil {
 					streams.close(envelope.StreamClose.StreamID)
+					chats.close(envelope.StreamClose.StreamID)
 				}
 			}
 		}

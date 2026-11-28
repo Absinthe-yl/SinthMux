@@ -58,6 +58,8 @@ func handleRPC(ctx context.Context, envelope protocol.Envelope) protocol.Envelop
 		if err == nil {
 			err = clearNotification(ctx, request.Name)
 		}
+	case "agent.chat.probe", "agent.chat.history":
+		result.Response.Chat, err = handleAgentChat(ctx, *request)
 	default:
 		err = &tmuxError{code: "unsupported_method", message: "unsupported RPC method"}
 	}
@@ -65,6 +67,7 @@ func handleRPC(ctx context.Context, envelope protocol.Envelope) protocol.Envelop
 		result.Response.Name = ""
 		result.Response.Sessions = nil
 		result.Response.Transfer = nil
+		result.Response.Chat = nil
 		result.Response.Error = err.Error()
 		var commandErr *tmuxError
 		if errors.As(err, &commandErr) {
