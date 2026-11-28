@@ -96,7 +96,7 @@
   <text x="372" y="270" class="sans" font-size="14" font-weight="700" fill="#1b2a22">PostgreSQL</text>
   <text x="372" y="288" class="sans" font-size="11.5" fill="#66746b">用户 · 空间 · 设备 · 令牌</text>
 
-  <!-- ==================== CONNECTION: HUB <-- CONNECTOR (OUTBOUND) ==================== -->
+  <!-- ==================== CONNECTION: HUB FROM CONNECTOR (OUTBOUND) ==================== -->
   <line x1="535" y1="105" x2="644" y2="105" stroke="#216f52" stroke-width="2" marker-start="url(#arrow-accent)" />
   <circle cx="644" cy="105" r="3.5" fill="#216f52" />
   <rect x="541" y="77" width="80" height="20" rx="10" fill="#e5f1e8" />
