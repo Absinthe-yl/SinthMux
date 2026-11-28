@@ -1,5 +1,5 @@
-import { CornerDownLeft, Paperclip, X } from "lucide-react";
-import { useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { ArrowUp, Paperclip, X } from "lucide-react";
+import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { pasteFiles } from "./paste";
 
 const quickPrompts = [
@@ -23,6 +23,13 @@ export default function ChatComposer({
   const [files, setFiles] = useState<File[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const el = textarea.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }, [text]);
 
   if (readOnly) {
     return (
@@ -57,6 +64,8 @@ export default function ChatComposer({
     setFiles((prev) => [...prev, ...pasted]);
   };
 
+  const canSend = !busy && (text.trim().length > 0 || files.length > 0);
+
   return (
     <div className="chat-composer" data-testid="chat-composer">
       <div className="chat-composer-bar">
@@ -71,33 +80,9 @@ export default function ChatComposer({
                 textarea.current?.focus();
               }}
             >
-              + {chip.label}
+              {chip.label}
             </button>
           ))}
-          {canUpload && (
-            <>
-              <button
-                type="button"
-                className="chat-chip attach"
-                data-testid="composer-attach"
-                onClick={() => fileInput.current?.click()}
-              >
-                <Paperclip aria-hidden="true" />附加文件/截图
-              </button>
-              <input
-                ref={fileInput}
-                type="file"
-                multiple
-                hidden
-                data-testid="composer-file-input"
-                onChange={(event) => {
-                  const picked = Array.from(event.target.files ?? []);
-                  event.target.value = "";
-                  if (picked.length > 0) setFiles((prev) => [...prev, ...picked]);
-                }}
-              />
-            </>
-          )}
         </div>
         {files.length > 0 && (
           <div className="chat-attachments" data-testid="composer-attachments">
@@ -116,26 +101,55 @@ export default function ChatComposer({
           </div>
         )}
       </div>
-      <div className="chat-composer-row">
+
+      <div className="chat-dock">
+        {canUpload && (
+          <>
+            <button
+              type="button"
+              className="chat-dock-icon"
+              title="附加文件或截图"
+              aria-label="附加文件或截图"
+              data-testid="composer-attach"
+              onClick={() => fileInput.current?.click()}
+            >
+              <Paperclip aria-hidden="true" />
+            </button>
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              hidden
+              data-testid="composer-file-input"
+              onChange={(event) => {
+                const picked = Array.from(event.target.files ?? []);
+                event.target.value = "";
+                if (picked.length > 0) setFiles((prev) => [...prev, ...picked]);
+              }}
+            />
+          </>
+        )}
         <textarea
           ref={textarea}
-          rows={2}
+          rows={1}
           value={text}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           data-testid="composer-input"
-          placeholder="像聊天一样输入多行指令或粘贴截图（Enter 发送，Shift+Enter 换行）"
+          placeholder="输入指令或粘贴截图（Enter 发送，Shift+Enter 换行）"
           aria-label="对话指令输入框"
         />
         <button
           type="button"
           className="chat-send-btn"
+          title="发送（Enter）"
+          aria-label="发送"
           data-testid="composer-send"
-          disabled={busy || (!text.trim() && files.length === 0)}
+          disabled={!canSend}
           onClick={() => void submit()}
         >
-          <CornerDownLeft aria-hidden="true" />发送
+          <ArrowUp aria-hidden="true" />
         </button>
       </div>
     </div>

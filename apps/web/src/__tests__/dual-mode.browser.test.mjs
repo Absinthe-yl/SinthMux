@@ -210,8 +210,8 @@ test("E2E: Phase 1 CLI composer + notify approve & Phase 2 dual-mode hot-switch 
   const termSocketCountBefore = await page.evaluate(() => window.__dual.terminalSockets.length);
   await page.getByTestId("mode-chat").click();
   await page.getByTestId("chat-view").waitFor();
-  assert.ok(await page.getByTestId("chat-diff").isVisible(), "diff card should be visible");
-  assert.ok(await page.getByText("已经修复完成").isVisible());
+  await page.getByTestId("chat-diff").waitFor();
+  await page.getByText("已经修复完成").waitFor();
 
   // 4. Load older history via pagination
   await page.getByTestId("chat-load-more").click();
