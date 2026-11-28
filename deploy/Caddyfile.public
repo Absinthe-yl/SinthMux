@@ -10,12 +10,16 @@
 
 {$SINTHMUX_SITE} {
 	encode zstd gzip
+	map {http.request.header.EO-Connecting-IP} {real_client_ip} {
+		"" {remote_host}
+		default {http.request.header.EO-Connecting-IP}
+	}
 	@backend path /api/* /ws/* /health /install/* /downloads/*
 	handle @backend {
 		reverse_proxy hub:8080 {
 			# Replace client-supplied values; only this proxy may assert the IP.
 			header_up X-Sinthmux-Proxy-Secret "{$SINTHMUX_PROXY_SECRET:}"
-			header_up X-Sinthmux-Client-IP {remote_host}
+			header_up X-Sinthmux-Client-IP {real_client_ip}
 		}
 	}
 	handle {
