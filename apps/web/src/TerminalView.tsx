@@ -1,7 +1,7 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { ArrowLeft, CornerDownLeft, Download, Keyboard, Maximize2, MessageSquare, Minus, Plus, RotateCw, TerminalSquare, Upload } from "lucide-react";
+import { ArrowLeft, CornerDownLeft, Download, Keyboard, Maximize2, MessageSquare, Minus, MoreHorizontal, Plus, RotateCw, TerminalSquare, Upload } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import { APIError } from "./api";
 import { useAPI } from "./QueryScope";
@@ -128,8 +128,17 @@ export default function TerminalView({
   const [chatProbe, setChatProbe] = useState<ChatProbeResult>({ available: false });
   const [preferredMode, setPreferredMode] = useState<ViewMode>(() => (readPref(modePrefKey) === "chat" ? "chat" : "cli"));
   const viewMode: ViewMode = chatProbe.available ? preferredMode : "cli";
-  const [showComposer, setShowComposer] = useState<boolean>(() => readPref("sinthmux-composer-open") !== "0");
+  const [showComposer, setShowComposer] = useState<boolean>(() => {
+    const saved = readPref("sinthmux-composer-open");
+    return saved !== null ? saved === "1" : !touchDevice;
+  });
+  const [moreOpen, setMoreOpen] = useState(false);
   const [dismissedAt, setDismissedAt] = useState<number>(0);
+
+  useEffect(() => {
+    document.documentElement.classList.add("terminal-open");
+    return () => { document.documentElement.classList.remove("terminal-open"); };
+  }, []);
 
   useEffect(() => {
     if (!canChatCap) {
@@ -396,22 +405,38 @@ export default function TerminalView({
         <button type="button" role="tab" aria-selected={viewMode === "cli"} data-testid="mode-cli" className={viewMode === "cli" ? "active" : ""} onClick={() => setViewMode("cli")}><TerminalSquare aria-hidden="true" />CLI</button>
         <button type="button" role="tab" aria-selected={viewMode === "chat"} data-testid="mode-chat" className={viewMode === "chat" ? "active" : ""} disabled={!chatProbe.available} title={chatProbe.available ? `切换到聊天操控（${chatProbe.agentKind ?? "Agent"}）` : "当前会话未检测到受支持的 AI Agent 日志"} onClick={() => setViewMode("chat")}><MessageSquare aria-hidden="true" />聊天</button>
       </div>}
-      <span className="terminal-state" data-testid="terminal-state" data-state={connection.kind}>{transfer || stateText(connection)}</span>
+      <span className="terminal-state" data-testid="terminal-state" data-state={connection.kind} title={transfer || stateText(connection)}>
+        <span className={`state-dot ${connection.kind}`} aria-hidden="true" />
+        <span className="state-label">{transfer || stateText(connection)}</span>
+      </span>
       <div className="terminal-tools">
         {connection.kind !== "live" && connection.kind !== "connecting" && <button type="button" title="立即重连" aria-label="立即重连" data-testid="terminal-reconnect" onClick={() => { setTransfer(""); connectionRef.current?.reconnectNow(); }}><RotateCw /></button>}
-        {canUpload && <button type="button" title="上传文件到设备（也可直接粘贴或拖入终端）" aria-label="上传文件" data-testid="terminal-upload" onClick={() => fileInput.current?.click()}><Upload /></button>}
+        {canUpload && <button type="button" className="desktop-only-tool" title="上传文件到设备（也可直接粘贴或拖入终端）" aria-label="上传文件" data-testid="terminal-upload" onClick={() => fileInput.current?.click()}><Upload /></button>}
         {canUpload && <input ref={fileInput} type="file" multiple hidden data-testid="terminal-upload-input" onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; if (files.length) void uploadFiles(files); }} />}
-        {canExport && <span className="export-menu"><button type="button" title="导出终端历史" aria-label="导出终端历史" aria-expanded={exportOpen} data-testid="terminal-export" onClick={() => setExportOpen((open) => !open)}><Download /></button>
+        {canExport && <span className="export-menu desktop-only-tool"><button type="button" title="导出终端历史" aria-label="导出终端历史" aria-expanded={exportOpen} data-testid="terminal-export" onClick={() => setExportOpen((open) => !open)}><Download /></button>
           {exportOpen && <span className="export-options" role="menu">
             <button type="button" role="menuitem" data-testid="export-1000" onClick={() => void exportHistory("1000")}>最近 1000 行</button>
             <button type="button" role="menuitem" data-testid="export-10000" onClick={() => void exportHistory("10000")}>最近 10000 行</button>
             <button type="button" role="menuitem" data-testid="export-all" onClick={() => void exportHistory("all")}>全部历史</button>
           </span>}</span>}
-        {viewMode === "cli" && <button type="button" title="对话输入栏" aria-label="对话输入栏" aria-pressed={showComposer} data-testid="toggle-composer" className={showComposer ? "active" : ""} onClick={() => setShowComposer((value) => !value)}><MessageSquare /></button>}
-        <button type="button" title="缩小字号" aria-label="缩小字号" onClick={() => changeFont(-1)} disabled={fontSize === fontSizes[0]}><Minus /></button>
-        <button type="button" title="放大字号" aria-label="放大字号" onClick={() => changeFont(1)} disabled={fontSize === fontSizes[fontSizes.length - 1]}><Plus /></button>
+        {viewMode === "cli" && <button type="button" title="对话输入栏" aria-label="对话输入栏" aria-pressed={showComposer} data-testid="toggle-composer" className={`desktop-only-tool${showComposer ? " active" : ""}`} onClick={() => setShowComposer((value) => !value)}><MessageSquare /></button>}
+        <button type="button" className="desktop-only-tool" title="缩小字号" aria-label="缩小字号" onClick={() => changeFont(-1)} disabled={fontSize === fontSizes[0]}><Minus /></button>
+        <button type="button" className="desktop-only-tool" title="放大字号" aria-label="放大字号" onClick={() => changeFont(1)} disabled={fontSize === fontSizes[fontSizes.length - 1]}><Plus /></button>
         {viewMode === "cli" && <button type="button" title="快捷键栏" aria-label="快捷键栏" aria-pressed={showKeys} className={showKeys ? "active" : ""} onClick={() => setShowKeys((value) => !value)}><Keyboard /></button>}
-        {viewMode === "cli" && <button className="terminal-expand" type="button" title="聚焦终端" aria-label="聚焦终端" onClick={() => terminal.current?.focus()}><Maximize2 /></button>}
+        {viewMode === "cli" && <button className="terminal-expand desktop-only-tool" type="button" title="聚焦终端" aria-label="聚焦终端" onClick={() => terminal.current?.focus()}><Maximize2 /></button>}
+        <span className="mobile-more-wrap">
+          <button type="button" title="更多操作" aria-label="更多操作" aria-expanded={moreOpen} className={moreOpen ? "active" : ""} onClick={() => setMoreOpen((v) => !v)}><MoreHorizontal /></button>
+          {moreOpen && <span className="mobile-more-menu" role="menu">
+            {viewMode === "cli" && <button type="button" role="menuitem" onClick={() => { setShowComposer((v) => !v); setMoreOpen(false); }}><MessageSquare />{showComposer ? "隐藏对话输入栏" : "显示对话输入栏"}</button>}
+            {canUpload && <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); fileInput.current?.click(); }}><Upload />上传文件 / 截图</button>}
+            {canExport && <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); void exportHistory("1000"); }}><Download />导出最近 1000 行</button>}
+            <span className="mobile-font-row">
+              <span>字号 {fontSize}</span>
+              <button type="button" aria-label="缩小字号" disabled={fontSize === fontSizes[0]} onClick={() => changeFont(-1)}><Minus /></button>
+              <button type="button" aria-label="放大字号" disabled={fontSize === fontSizes[fontSizes.length - 1]} onClick={() => changeFont(1)}><Plus /></button>
+            </span>
+          </span>}
+        </span>
       </div>
     </div>
     {activeNotice && <NotifyBanner notification={activeNotice} readOnly={readOnly} onInject={(seq) => sendRef.current(seq)} onDismiss={dismissNotice} />}

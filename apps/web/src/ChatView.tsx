@@ -98,6 +98,12 @@ export default function ChatView({
       className="chat-view"
       data-testid="chat-view"
       ref={listRef}
+      onClick={(event) => {
+        const target = event.target as HTMLElement | null;
+        if (target && !target.closest("button, summary, a, pre") && document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+      }}
       onScroll={() => {
         const el = listRef.current;
         if (!el) return;
