@@ -25,19 +25,26 @@
 - **关网页不丢现场**：会话托管在目标机器的 `tmux`（Windows 为 `psmux`）里，断网、合盖或换设备重新打开就能无缝接回，本机终端也能同时 attach。
 - **不用开端口、不用配内网穿透**：在目标机器跑一条网页生成的一次性命令，设备代理会主动外连 Hub。
 - **多设备、多空间管理**：支持 macOS、Linux 和 Windows；支持登录令牌与 GitHub 登录，按空间隔离设备并分配角色权限。
-- **手机上也能盯进度**：适配触屏输入与快捷键栏，支持文件直传回填路径、终端输出导出和会话提醒。
+- **手机上也能盯进度**：支持 CLI 与聊天双视图一键切换，适配触屏输入与快捷键栏，支持文件直传回填路径、终端输出导出和会话提醒。
 
 <table>
   <tr>
-    <td width="68%" align="center" valign="middle">
-      <img src="assets/add-device.png" alt="一条命令接入设备" />
+    <td width="60%" align="center" valign="middle">
+      <img src="assets/chat-mode.jpg" alt="聊天视图模式" width="400" />
       <br />
-      <sub>网页生成一次性命令，设备主动外连</sub>
+      <sub>CLI / 聊天双视图，像对话一样驱动远端 Agent</sub>
     </td>
-    <td width="32%" align="center" valign="middle">
-      <img src="assets/mobile.jpg" alt="移动端界面" width="220" />
+    <td width="40%" align="center" valign="middle">
+      <img src="assets/mobile.jpg" alt="移动端界面" width="215" />
       <br />
       <sub>手机浏览器随时查看与操作</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="assets/add-device.png" alt="一条命令接入设备" width="760" />
+      <br />
+      <sub>网页生成一次性接入命令，设备代理主动外连</sub>
     </td>
   </tr>
 </table>
