@@ -1,4 +1,4 @@
-﻿# SinthMux device connector installer for Windows 10 1809+ / Windows 11.
+# SinthMux device connector installer for Windows 10 1809+ / Windows 11.
 # Run from PowerShell (the SinthMux web page generates this line):
 #   & ([scriptblock]::Create((irm 'https://hub.example.com/install/connector.ps1'))) -Hub 'https://hub.example.com' -Code 'smp_...'
 # tmux comes from, in order: an installed psmux, the Hub's bundled psmux, winget.
