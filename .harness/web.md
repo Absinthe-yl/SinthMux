@@ -8,13 +8,15 @@ Web 位于 `apps/web/`，使用 React 19、TypeScript、Vite、React Query 和 x
 | --- | --- |
 | `src/App.tsx` | 登录页（`username`+`current-password` 表单与 `PasswordCredential`，让浏览器保存令牌；“找不到令牌？”指引）、主题、当前空间、删除空间、退出确认、设备列表、成员、令牌、配对命令和设备卡片 |
 | `src/mobileInput.ts` | 触屏设备上接管 xterm 隐藏 textarea 的输入：在外层容器捕获阶段处理 `beforeinput`/composition，修复软键盘空格、标点、中文拼音和自动纠正，并让按键栏 Ctrl/Alt 作用于软键盘字母 |
-| `src/terminalKeys.ts` | 按键栏的 xterm 转义序列（方向、Home/End、PgUp/PgDn、Delete、F1–F12）与 Ctrl/Alt 处理 |
+| `src/imeAnchor.ts` | 追踪 `\x1b[?25l`/`h` 光标显隐，解决全屏 Agent TUI 隐藏光标时中文 IME 预编辑框漂移 |
+| `src/terminalKeys.ts` | 按键栏的 xterm 转义序列（方向、Home/End、PgUp/PgDn、Delete、F1–F12）与 Ctrl/Alt 修饰（单次/锁定）处理 |
 | `src/SessionPanel.tsx` | 会话查询、创建、重命名、关闭、打开；按在线状态、能力和角色显示操作 |
-| `src/TerminalView.tsx` | xterm 实例、尺寸同步、票据申请、WebSocket 连接与退避重连；字号调节、快捷键栏和命令输入框 |
-| `src/terminalKeys.ts` | 快捷键栏的按键序列：Ctrl/Alt 修饰（单次/锁定）、方向键与翻页的 xterm 转义序列 |
+| `src/TerminalView.tsx` | 双模式会话工作台（CLI 操控 / 聊天操控热切换，保持底层 `TerminalConnection` 存活不重连）、xterm 实例、尺寸同步、快捷键栏与移动端 `⋯` 更多菜单 |
+| `src/ChatView.tsx`、`src/chat.ts` | 聊天操控视图（`ChatConnection` 订阅 `/ws/v1/chat`、向上分页、思考/工具/Diff/截断卡片）及输入格式化工具 |
+| `src/ChatComposer.tsx`、`src/NotifyBanner.tsx` | 共享悬浮胶囊多行输入栏（IME 防误发、附件预览上传、bracketed paste）与顶部 `@sinthmux_notify` 快捷确认条 |
 | `src/api.ts` | 作用域独立的 APIClient：同源请求、Cookie、CSRF、取消、错误及上传/导出 |
 | `src/QueryScope.tsx` | 独立 QueryClient/APIClient；卸载时取消请求、清空缓存，防止旧身份响应迟到 |
-| `src/styles.css` | 页面和终端样式；主题变量 |
+| `src/styles.css` | 页面、双视图和移动端样式（iOS 26 Liquid Glass 磨砂主题变量、防缩放 `16px` 输入框与惯性滚动） |
 | `vite.config.ts` | 开发期将 `/api`、`/ws`、安装与下载路径代理到本机 Hub |
 
 ## 页面数据流
@@ -27,7 +29,7 @@ Web 位于 `apps/web/`，使用 React 19、TypeScript、Vite、React Query 和 x
 
 ## 手机与平板
 
-触屏设备或宽度不超过 600px 时，终端默认展开快捷键栏：Ctrl/Alt（点一次作用于下一个键，点两次锁定）、Esc、Tab、方向键、Home/End、翻页、常用 Ctrl 组合键、tmux 前缀和常用符号，以及一个可用输入法和粘贴的命令输入框（回车发送并执行）。按钮在 `pointerdown` 时阻止默认行为，避免抢走焦点导致手机键盘收起。手机上终端页固定铺满 `visualViewport`，软键盘弹出时高度随之缩小，快捷键栏贴在键盘上方。方向键会跟随终端的 DECCKM 模式发送 `ESC O` 或 `ESC [`，以兼容 vim、less 等程序。
+触屏设备或宽度不超过 600px 时，终端页固定铺满 `visualViewport` 并锁定 `html.terminal-open` 防止底层整页橡皮筋回弹；顶部精简为返回、会话名、`CLI / 聊天` 胶囊、状态点与 `⋯` 磨砂更多菜单（收纳字号、上传、导出与输入栏开关）。CLI 模式默认展开快捷键栏（默认收起对话输入栏以免堆叠过高），聊天模式始终展示悬浮胶囊输入栏；输入框统一 `16px` 并配合 `index.html` `maximum-scale=1.0` 防止 iOS Safari 聚焦自动放大。按钮在 `pointerdown` 时阻止默认行为避免收起软键盘；方向键跟随终端 DECCKM 模式发送 `ESC O` 或 `ESC [`。
 
 ## 开发定位
 

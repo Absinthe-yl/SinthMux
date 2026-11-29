@@ -10,11 +10,12 @@
 | --- | --- | --- |
 | `/api/v1/devices` | `apps/hub/main.go` | 开发模式返回注册表；正式模式按用户可访问设备过滤，并补上离线设备 |
 | `/api/v1/devices/{deviceId}/sessions` | `apps/hub/sessions.go` | GET 列表、POST 创建；子路径 PATCH 重命名、DELETE 关闭 |
-| `/api/v1/devices/{deviceId}/sessions/{sessionName}/ticket` | `apps/hub/main.go`、`internal/relay/terminal.go` | 颁发终端 WebSocket 一次性票据 |
-| `/ws/v1/terminal` | `internal/relay/terminal.go` | 浏览器终端中继 |
+| `/api/v1/devices/{deviceId}/sessions/{sessionName}/ticket` | `apps/hub/main.go`、`internal/relay/terminal.go` | 颁发终端 WebSocket 一次性票据（需 `input` 权限） |
+| `/api/v1/devices/{deviceId}/sessions/{sessionName}/chat/{probe,history,ticket}` | `apps/hub/chat.go`、`apps/hub/main.go` | 探测 Agent 会话、分页拉取聊天历史、颁发只读聊天票据（需 `list` 权限及 `agent.chat.v1` 能力位，缺失返回 501） |
+| `/ws/v1/terminal`、`/ws/v1/chat` | `internal/relay/terminal.go` | 浏览器终端中继与只读聊天流中继（均启用 2 秒 `watchGrant` 权限热复核） |
 | `/ws/v1/connectors/connect` | `internal/relay/connector_handler.go` | 设备代理长连接 |
 | `/api/v1/auth/*`、`/api/v1/spaces/*`、`/api/v1/connectors/pair` | `internal/auth/http.go` | 正式模式认证、成员、设备与配对 |
-| `/install/connector.sh`、`/install/connector.ps1`、`/downloads/{file}` | `apps/hub/main.go`、`apps/hub/downloads.go` | macOS/Linux 与 Windows 安装脚本；按白名单提供设备代理（含 Windows `.exe`）、随附 tmux 和 `SHA256SUMS` |
+| `/install/connector.sh`、`/install/connector.ps1`、`/downloads/{file}` | `apps/hub/main.go`、`apps/hub/downloads.go` | macOS/Linux 与 Windows 安装脚本（`install-connector.ps1` 禁止 UTF-8 BOM 以兼容 PowerShell 5.1 `irm`）；按白名单提供设备代理（含 Windows `.exe`）、随附 tmux 和 `SHA256SUMS` |
 
 ## 会话请求如何流动
 
@@ -26,6 +27,7 @@
 
 ## 定位与验证
 
-- 路由/会话：`apps/hub/main.go`、`apps/hub/sessions.go`、`apps/hub/sessions_test.go`。
+- 路由/会话/聊天/安装脚本：`apps/hub/main.go`、`apps/hub/sessions.go`、`apps/hub/chat.go`、`apps/hub/sessions_test.go`、`apps/hub/chat_test.go`、`apps/hub/install_test.go`。
+- 恢复令牌运维：`apps/hub/recovery.go` 与 `scripts/recovery-token.sh`（多用户在交互终端下支持按编号选择）。
 - 设备生命周期：`internal/devices/registry.go`、`registry_test.go`。
 - 鉴权和流转：接着看 `auth-storage.md` 与 `relay-protocol.md`。
