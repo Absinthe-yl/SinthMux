@@ -6,11 +6,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/sinthmux/sinthmux/pkg/protocol"
 )
+
+const defaultProbeTimeout = 3 * time.Second
 
 var (
 	ErrOffline          = errors.New("connector is offline")
@@ -25,11 +28,30 @@ type rpcResult struct {
 }
 
 type connectorConnection struct {
-	conn    *websocket.Conn
-	mu      sync.Mutex
-	pending map[string]chan rpcResult
-	streams map[string]chan protocol.Envelope
-	writeMu sync.Mutex
+	conn        *websocket.Conn
+	mu          sync.Mutex
+	pending     map[string]chan rpcResult
+	streams     map[string]chan protocol.Envelope
+	writeMu     sync.Mutex
+	probeActive atomic.Bool
+}
+
+func (a *connectorConnection) probe(timeout time.Duration) {
+	if timeout < 0 {
+		return
+	}
+	if timeout == 0 {
+		timeout = defaultProbeTimeout
+	}
+	if !a.probeActive.CompareAndSwap(false, true) {
+		return
+	}
+	defer a.probeActive.Store(false)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := a.conn.Ping(ctx); err != nil {
+		_ = a.conn.CloseNow()
+	}
 }
 
 func (a *connectorConnection) send(ctx context.Context, envelope protocol.Envelope) error {
@@ -108,10 +130,11 @@ func (a *connectorConnection) streamEvent(envelope protocol.Envelope) {
 }
 
 type Manager struct {
-	mu         sync.RWMutex
-	connectors map[string]*connectorConnection
-	revokedSeq map[string]uint64
-	Timeout    time.Duration
+	mu           sync.RWMutex
+	connectors   map[string]*connectorConnection
+	revokedSeq   map[string]uint64
+	Timeout      time.Duration
+	ProbeTimeout time.Duration
 }
 
 func NewManager() *Manager {
@@ -303,6 +326,7 @@ func (m *Manager) callWithID(ctx context.Context, deviceID, requestID string, re
 		return result.response, result.err
 	case <-callCtx.Done():
 		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			go connector.probe(m.ProbeTimeout)
 			return nil, ErrTimeout
 		}
 		return nil, callCtx.Err()

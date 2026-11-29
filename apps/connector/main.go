@@ -65,7 +65,7 @@ func main() {
 		}
 		// Pooled keep-alive connections to the Hub may have died with the
 		// WebSocket (network switch); reusing one would hang the nonce request.
-		httpClient.CloseIdleConnections()
+		closeHubIdleConnections()
 		logger.Warn("connector disconnected", "error", err, "retryIn", backoff)
 		time.Sleep(backoff)
 		backoff = min(backoff*2, 15*time.Second)
@@ -135,7 +135,7 @@ func runWithRPC(parent context.Context, settings *config.Connector, refresh bool
 	if err != nil {
 		return err
 	}
-	connection, _, err := websocket.Dial(ctx, settings.HubURL, &websocket.DialOptions{HTTPHeader: headers})
+	connection, _, err := dialHubWebSocket(ctx, settings.HubURL, headers)
 	if err != nil {
 		return err
 	}

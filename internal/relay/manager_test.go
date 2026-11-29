@@ -211,3 +211,102 @@ func TestRPCDuplicateRequestID(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestRPCTimeoutProbesAndDropsDeadConnector(t *testing.T) {
+	registry := devices.NewRegistry()
+	manager := NewManager()
+	manager.Timeout = 80 * time.Millisecond
+	manager.ProbeTimeout = 150 * time.Millisecond
+	server := httptest.NewServer(ConnectorHandler{Registry: registry, Manager: manager, DevToken: "test"})
+	t.Cleanup(server.Close)
+
+	ctx := context.Background()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), &websocket.DialOptions{HTTPHeader: map[string][]string{"Authorization": {"Bearer test"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	if err := writeEnvelope(ctx, conn, protocol.Envelope{Version: protocol.Version, Type: protocol.MessageConnectorHello, Hello: &protocol.ConnectorHello{DeviceID: "device-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	result := make(chan error, 1)
+	go func() {
+		_, callErr := manager.Call(context.Background(), "device-1", protocol.RPCRequest{Method: "tmux.sessions.list"})
+		result <- callErr
+	}()
+	// Read the RPC request, then stop reading completely (simulates a half-open dead path).
+	readRequest(t, conn)
+	if err := <-result; !errors.Is(err, ErrTimeout) {
+		t.Fatalf("got %v, want ErrTimeout", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for manager.Online("device-1") && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if manager.Online("device-1") {
+		t.Fatal("dead connector stayed online after RPC timeout probe")
+	}
+	for _, d := range registry.List() {
+		if d.ID == "device-1" && d.Status != "offline" {
+			t.Fatalf("device-1 status %q, want offline", d.Status)
+		}
+	}
+}
+
+func TestRPCTimeoutKeepsResponsiveConnector(t *testing.T) {
+	manager, conn := connectedConnector(t)
+	manager.Timeout = 80 * time.Millisecond
+	manager.ProbeTimeout = 150 * time.Millisecond
+
+	requests := make(chan protocol.Envelope, 4)
+	stopRead := make(chan struct{})
+	defer close(stopRead)
+	go func() {
+		for {
+			select {
+			case <-stopRead:
+				return
+			default:
+			}
+			_, payload, err := conn.Read(context.Background())
+			if err != nil {
+				return
+			}
+			var req protocol.Envelope
+			if json.Unmarshal(payload, &req) == nil && req.Type == protocol.MessageRPCRequest {
+				requests <- req
+			}
+		}
+	}()
+
+	// First RPC times out without response, while conn keeps reading and answering Pings.
+	_, err := manager.Call(context.Background(), "device-1", protocol.RPCRequest{Method: "tmux.sessions.list"})
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("got %v, want ErrTimeout", err)
+	}
+	<-requests
+
+	time.Sleep(350 * time.Millisecond)
+	if !manager.Online("device-1") {
+		t.Fatal("responsive connector was dropped after RPC timeout")
+	}
+
+	// Subsequent RPC must still succeed.
+	done := make(chan error, 1)
+	go func() {
+		_, callErr := manager.Call(context.Background(), "device-1", protocol.RPCRequest{Method: "tmux.sessions.list"})
+		done <- callErr
+	}()
+	req := <-requests
+	if err := writeEnvelope(context.Background(), conn, protocol.Envelope{Version: protocol.Version, Type: protocol.MessageRPCResponse, RequestID: req.RequestID, Response: &protocol.RPCResponse{OK: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("subsequent RPC failed: %v", err)
+	}
+}

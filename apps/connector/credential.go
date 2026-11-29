@@ -21,8 +21,6 @@ const renewBefore = devicecert.Lifetime / 3
 
 var errCredentialRejected = errors.New("Hub 拒绝了设备凭据")
 
-var httpClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
-
 // connectHeaders returns the WebSocket handshake headers for the current credential.
 func connectHeaders(ctx context.Context, settings config.Connector) (http.Header, error) {
 	headers := http.Header{}
@@ -168,7 +166,7 @@ func postJSON(ctx context.Context, endpoint string, body any, headers http.Heade
 		request.Header[name] = values
 	}
 	request.Header.Set("Content-Type", "application/json")
-	response, err := httpClient.Do(request)
+	response, err := doHubHTTP(request)
 	if err != nil {
 		return 0, err
 	}

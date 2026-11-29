@@ -27,9 +27,18 @@ type ConnectorHandler struct {
 	// the path is dead even if TCP has not noticed (NAT mapping lost, cable
 	// pulled), and the device must not stay listed as online.
 	IdleTimeout time.Duration
+	// PingInterval probes connector liveliness with WebSocket pings. When 0 and
+	// IdleTimeout <= 0, it defaults to 15s; when < 0 or when a custom IdleTimeout
+	// is set with PingInterval == 0, active pings are disabled.
+	PingInterval time.Duration
+	PingTimeout  time.Duration
 }
 
-const defaultConnectorIdleTimeout = 45 * time.Second
+const (
+	defaultConnectorIdleTimeout  = 45 * time.Second
+	defaultConnectorPingInterval = 15 * time.Second
+	defaultConnectorPingTimeout  = 8 * time.Second
+)
 
 func (h ConnectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	authorizedID := ""
@@ -54,7 +63,13 @@ func (h ConnectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var deviceID string
 	var connector *connectorConnection
+	var pingCancel context.CancelFunc
+	var pingDone chan struct{}
 	defer func() {
+		if pingCancel != nil {
+			pingCancel()
+			<-pingDone
+		}
 		if connector != nil {
 			h.Manager.UnregisterWith(deviceID, connector, func() {
 				h.Registry.Disconnect(deviceID)
@@ -65,6 +80,14 @@ func (h ConnectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	idle := h.IdleTimeout
 	if idle <= 0 {
 		idle = defaultConnectorIdleTimeout
+	}
+	pingInterval := h.PingInterval
+	if pingInterval == 0 && h.IdleTimeout <= 0 {
+		pingInterval = defaultConnectorPingInterval
+	}
+	pingTimeout := h.PingTimeout
+	if pingTimeout <= 0 {
+		pingTimeout = defaultConnectorPingTimeout
 	}
 	for {
 		// A read that times out closes the WebSocket, which is what we want.
@@ -105,6 +128,15 @@ func (h ConnectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			_ = connector.send(ctx, protocol.Envelope{Version: protocol.Version, Type: protocol.MessageAck, Ack: &protocol.Ack{Message: "connector registered"}})
+			if pingInterval > 0 {
+				var pingCtx context.Context
+				pingCtx, pingCancel = context.WithCancel(ctx)
+				pingDone = make(chan struct{})
+				go func() {
+					defer close(pingDone)
+					pingConnector(pingCtx, connection, pingInterval, pingTimeout)
+				}()
+			}
 		case protocol.MessageHeartbeat:
 			if connector != nil && envelope.Heartbeat != nil && envelope.Heartbeat.DeviceID == deviceID {
 				h.Registry.Touch(deviceID)
@@ -149,4 +181,23 @@ func writeEnvelope(parent context.Context, connection *websocket.Conn, envelope 
 		return err
 	}
 	return nil
+}
+
+func pingConnector(ctx context.Context, connection *websocket.Conn, interval, timeout time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pingCtx, cancel := context.WithTimeout(ctx, timeout)
+			err := connection.Ping(pingCtx)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				_ = connection.CloseNow()
+				return
+			}
+		}
+	}
 }

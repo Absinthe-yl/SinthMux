@@ -155,6 +155,49 @@ $ErrorActionPreference = 'Stop'
 
 # Start at login for this user, and now.
 Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'SinthMux Connector' -Value "`"$exe`""
-Start-Process -FilePath $exe -WorkingDirectory $HOME
 $log = Join-Path $env:APPDATA 'sinthmux\connector.log'
-Write-Host "设备代理已启动，并会在登录 Windows 时自动运行。返回 SinthMux 网页确认设备在线；如果显示离线，请查看 $log。" -ForegroundColor Green
+$logOffset = if (Test-Path -LiteralPath $log) { (Get-Item -LiteralPath $log).Length } else { 0 }
+$proc = Start-Process -FilePath $exe -WorkingDirectory $HOME -PassThru
+
+function Read-NewLog([string]$Path, [ref]$Offset) {
+  if (-not (Test-Path -LiteralPath $Path)) { return '' }
+  $stream = $null
+  $reader = $null
+  try {
+    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    if ($stream.Length -lt $Offset.Value) { $Offset.Value = 0 }
+    [void]$stream.Seek($Offset.Value, [System.IO.SeekOrigin]::Begin)
+    $reader = New-Object System.IO.StreamReader($stream, [Text.Encoding]::UTF8, $true)
+    $text = $reader.ReadToEnd()
+    $Offset.Value = $stream.Position
+    return $text
+  } catch {
+    return ''
+  } finally {
+    if ($reader) { $reader.Dispose() }
+    elseif ($stream) { $stream.Dispose() }
+  }
+}
+
+$recentLog = ''
+$connected = $false
+for ($i = 0; $i -lt 16; $i++) {
+  Start-Sleep -Milliseconds 500
+  $recentLog += Read-NewLog $log ([ref]$logOffset)
+  if ($recentLog -match 'msg="connector connected"') {
+    $connected = $true
+    break
+  }
+  if ($proc -and $proc.HasExited) { break }
+}
+
+if ($connected) {
+  Write-Host '设备代理已上线，并会在登录 Windows 时自动运行。返回 SinthMux 网页确认设备在线。' -ForegroundColor Green
+} else {
+  Write-Host '设备代理已启动并会在登录 Windows 时自动运行，但暂未连上 Hub（后台将继续自动重连）。' -ForegroundColor Yellow
+  $lastLine = ($recentLog -split "`r?`n" | Where-Object { $_.Trim() -ne '' } | Select-Object -Last 1)
+  if ($lastLine) {
+    Write-Host "最近日志：$lastLine" -ForegroundColor Yellow
+  }
+  Write-Host "请检查网络或代理设置，完整日志见 $log。" -ForegroundColor Yellow
+}

@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/sinthmux/sinthmux/internal/config"
 	"github.com/sinthmux/sinthmux/internal/devicecert"
 )
@@ -28,7 +27,7 @@ func existingCredentialValid(saved config.Connector) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("无法验证现有设备身份：%w", err)
 	}
-	connection, response, err := websocket.Dial(ctx, saved.HubURL, &websocket.DialOptions{HTTPHeader: headers})
+	connection, response, err := dialHubWebSocket(ctx, saved.HubURL, headers)
 	if err == nil {
 		_ = connection.CloseNow()
 		return true, nil
@@ -161,7 +160,7 @@ func pair(args []string) error {
 		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	response, err := httpClient.Do(request)
+	response, err := doHubHTTP(request)
 	if err != nil {
 		return err
 	}
