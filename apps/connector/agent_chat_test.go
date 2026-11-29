@@ -38,10 +38,15 @@ func TestAgentChatClaudeAndCodexParsing(t *testing.T) {
 	}
 
 	origQuery := queryPaneInfo
+	origDesc := queryPaneDescendants
 	queryPaneInfo = func(_ context.Context, session string) (paneInfo, error) {
 		return paneInfo{PID: 1234, CWD: cwd, Command: "claude"}, nil
 	}
-	t.Cleanup(func() { queryPaneInfo = origQuery })
+	queryPaneDescendants = func(_ context.Context, _ int) []procInfo { return nil }
+	t.Cleanup(func() {
+		queryPaneInfo = origQuery
+		queryPaneDescendants = origDesc
+	})
 
 	// 1. Probe
 	probeResp := handleRPC(context.Background(), protocol.Envelope{
@@ -172,6 +177,200 @@ func TestSameCWDDisambiguatesCodexOverClaude(t *testing.T) {
 	found, err := discoverSessionChat(context.Background(), "work")
 	if err != nil || found.adapter == nil || found.adapter.kind() != "codex" {
 		t.Fatalf("expected codex adapter, got %+v err=%v", found, err)
+	}
+}
+
+func TestIdleShellNamedCodexDoesNotMatchOldChatLog(t *testing.T) {
+	tmp := t.TempDir()
+	cwd := filepath.Join(tmp, "home")
+	_ = os.MkdirAll(cwd, 0o755)
+	chatRoot := filepath.Join(tmp, "logs")
+	_ = os.MkdirAll(filepath.Join(chatRoot, "codex"), 0o755)
+	t.Setenv("SINTHMUX_AGENT_CHAT_DIR", chatRoot)
+
+	_ = os.WriteFile(
+		filepath.Join(chatRoot, "codex", "old.jsonl"),
+		[]byte(`{"type":"session_meta","payload":{"cwd":`+mustJSON(cwd)+`}}`+"\n"+`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"old conversation"}]}}`+"\n"),
+		0o600,
+	)
+
+	origInfo, origDesc, origScreen := queryPaneInfo, queryPaneDescendants, queryPaneScreen
+	queryPaneInfo = func(_ context.Context, _ string) (paneInfo, error) {
+		return paneInfo{PID: 99999, CWD: cwd, Command: "powershell"}, nil
+	}
+	queryPaneDescendants = func(_ context.Context, _ int) []procInfo { return nil }
+	queryPaneScreen = func(_ context.Context, _ string) string { return "(base) PS " + cwd + ">" }
+	t.Cleanup(func() { queryPaneInfo, queryPaneDescendants, queryPaneScreen = origInfo, origDesc, origScreen })
+
+	probeResp := handleRPC(context.Background(), protocol.Envelope{
+		Version:   protocol.Version,
+		Type:      protocol.MessageRPCRequest,
+		RequestID: "req-idle-probe",
+		Request:   &protocol.RPCRequest{Method: "agent.chat.probe", Name: "codex"},
+	})
+	if !probeResp.Response.OK || probeResp.Response.Chat == nil || probeResp.Response.Chat.Available {
+		t.Fatalf("expected idle shell named codex to report Available=false, got %+v", probeResp.Response)
+	}
+}
+
+func TestFreshAgentIgnoresStaleHistoryUntilNewLogAppears(t *testing.T) {
+	tmp := t.TempDir()
+	cwd := filepath.Join(tmp, "home")
+	_ = os.MkdirAll(cwd, 0o755)
+	chatRoot := filepath.Join(tmp, "logs")
+	codexDir := filepath.Join(chatRoot, "codex")
+	_ = os.MkdirAll(codexDir, 0o755)
+	t.Setenv("SINTHMUX_AGENT_CHAT_DIR", chatRoot)
+
+	stalePath := filepath.Join(codexDir, "stale.jsonl")
+	_ = os.WriteFile(
+		stalePath,
+		[]byte(`{"type":"session_meta","payload":{"cwd":`+mustJSON(cwd)+`}}`+"\n"+`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"stale conversation"}]}}`+"\n"),
+		0o600,
+	)
+	staleTime := time.Now().Add(-1 * time.Hour)
+	if err := os.Chtimes(stalePath, staleTime, staleTime); err != nil {
+		t.Fatal(err)
+	}
+
+	startedAt := time.Now()
+	origInfo, origDesc := queryPaneInfo, queryPaneDescendants
+	queryPaneInfo = func(_ context.Context, _ string) (paneInfo, error) {
+		return paneInfo{PID: 5555, CWD: cwd, Command: "powershell"}, nil
+	}
+	queryPaneDescendants = func(_ context.Context, _ int) []procInfo {
+		return []procInfo{{PID: 5556, Name: "codex", Args: "codex", StartedAt: startedAt}}
+	}
+	t.Cleanup(func() { queryPaneInfo, queryPaneDescendants = origInfo, origDesc })
+
+	// 1. Before new log exists: probe says available, history is empty (does NOT leak stale log).
+	probeResp := handleRPC(context.Background(), protocol.Envelope{
+		Version:   protocol.Version,
+		Type:      protocol.MessageRPCRequest,
+		RequestID: "req-fresh-probe",
+		Request:   &protocol.RPCRequest{Method: "agent.chat.probe", Name: "codex"},
+	})
+	if !probeResp.Response.OK || probeResp.Response.Chat == nil || !probeResp.Response.Chat.Available || probeResp.Response.Chat.AgentKind != "codex" || probeResp.Response.Chat.SessionID != "" {
+		t.Fatalf("unexpected fresh probe: %+v", probeResp.Response)
+	}
+	histResp := handleRPC(context.Background(), protocol.Envelope{
+		Version:   protocol.Version,
+		Type:      protocol.MessageRPCRequest,
+		RequestID: "req-fresh-hist",
+		Request:   &protocol.RPCRequest{Method: "agent.chat.history", Name: "codex", Chat: &protocol.ChatRequest{Limit: 10}},
+	})
+	if !histResp.Response.OK || histResp.Response.Chat == nil || !histResp.Response.Chat.Available || len(histResp.Response.Chat.Events) != 0 {
+		t.Fatalf("expected empty events before new log is written, got %+v", histResp.Response)
+	}
+
+	// 2. Write a new session log after startedAt: history now returns ONLY the new session's events.
+	newPath := filepath.Join(codexDir, "fresh.jsonl")
+	_ = os.WriteFile(
+		newPath,
+		[]byte(`{"type":"session_meta","payload":{"cwd":`+mustJSON(cwd)+`}}`+"\n"+`{"type":"event_msg","payload":{"type":"user_message","message":"new session prompt"}}`+"\n"),
+		0o600,
+	)
+	histResp2 := handleRPC(context.Background(), protocol.Envelope{
+		Version:   protocol.Version,
+		Type:      protocol.MessageRPCRequest,
+		RequestID: "req-fresh-hist-2",
+		Request:   &protocol.RPCRequest{Method: "agent.chat.history", Name: "codex", Chat: &protocol.ChatRequest{Limit: 10}},
+	})
+	if !histResp2.Response.OK || histResp2.Response.Chat == nil || len(histResp2.Response.Chat.Events) != 1 || histResp2.Response.Chat.Events[0].Text != "new session prompt" {
+		t.Fatalf("expected only new session events, got %+v", histResp2.Response)
+	}
+}
+
+func TestChatStreamWaitsForNewLogAndResetsOnRotation(t *testing.T) {
+	tmp := t.TempDir()
+	cwd := filepath.Join(tmp, "home")
+	_ = os.MkdirAll(cwd, 0o755)
+	chatRoot := filepath.Join(tmp, "logs")
+	codexDir := filepath.Join(chatRoot, "codex")
+	_ = os.MkdirAll(codexDir, 0o755)
+	t.Setenv("SINTHMUX_AGENT_CHAT_DIR", chatRoot)
+
+	stalePath := filepath.Join(codexDir, "stale.jsonl")
+	_ = os.WriteFile(
+		stalePath,
+		[]byte(`{"type":"session_meta","payload":{"cwd":`+mustJSON(cwd)+`}}`+"\n"+`{"type":"event_msg","payload":{"type":"user_message","message":"stale"}}`+"\n"),
+		0o600,
+	)
+	staleTime := time.Now().Add(-1 * time.Hour)
+	_ = os.Chtimes(stalePath, staleTime, staleTime)
+
+	startedAt := time.Now()
+	origInfo, origDesc := queryPaneInfo, queryPaneDescendants
+	queryPaneInfo = func(_ context.Context, _ string) (paneInfo, error) {
+		return paneInfo{PID: 7777, CWD: cwd, Command: "powershell"}, nil
+	}
+	queryPaneDescendants = func(_ context.Context, _ int) []procInfo {
+		return []procInfo{{PID: 7778, Name: "codex", Args: "codex", StartedAt: startedAt}}
+	}
+	t.Cleanup(func() { queryPaneInfo, queryPaneDescendants = origInfo, origDesc })
+
+	var mu sync.Mutex
+	var batches []protocol.ChatEventBatch
+	gotReset := make(chan struct{}, 1)
+	streams := newChatStreams(func(env protocol.Envelope) error {
+		if env.Type == protocol.MessageStreamData && env.StreamData != nil {
+			var batch protocol.ChatEventBatch
+			if json.Unmarshal(env.StreamData.Data, &batch) == nil {
+				mu.Lock()
+				batches = append(batches, batch)
+				mu.Unlock()
+				if batch.Reset {
+					select {
+					case gotReset <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}
+		return nil
+	})
+	defer streams.closeAll()
+
+	streams.open(&protocol.StreamOpen{StreamID: "cs-wait", Session: "codex", Kind: protocol.StreamKindChat})
+	time.Sleep(250 * time.Millisecond)
+
+	newPath := filepath.Join(codexDir, "new.jsonl")
+	_ = os.WriteFile(
+		newPath,
+		[]byte(`{"type":"session_meta","payload":{"cwd":`+mustJSON(cwd)+`}}`+"\n"+`{"type":"event_msg","payload":{"type":"user_message","message":"fresh stream event"}}`+"\n"),
+		0o600,
+	)
+
+	select {
+	case <-gotReset:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for reset batch when new log appeared")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(batches) == 0 || !batches[0].Reset || len(batches[0].Events) != 1 || batches[0].Events[0].Text != "fresh stream event" {
+		t.Fatalf("unexpected batches: %+v", batches)
+	}
+}
+
+func TestParsePSEtime(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want time.Duration
+		ok   bool
+	}{
+		{"00:15", 15 * time.Second, true},
+		{"12:34", 12*time.Minute + 34*time.Second, true},
+		{"01:02:03", time.Hour + 2*time.Minute + 3*time.Second, true},
+		{"2-03:04:05", 2*24*time.Hour + 3*time.Hour + 4*time.Minute + 5*time.Second, true},
+		{"bad", 0, false},
+		{"2-25:00:00", 0, false},
+	}
+	for _, tc := range tests {
+		got, ok := parsePSEtime(tc.raw)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("parsePSEtime(%q) = (%v, %v), want (%v, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
 	}
 }
 

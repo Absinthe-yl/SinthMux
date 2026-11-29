@@ -146,12 +146,36 @@ export default function TerminalView({
       return;
     }
     let active = true;
-    void request<ChatProbeResult>(
-      `/api/v1/devices/${encodeURIComponent(deviceId)}/sessions/${encodeURIComponent(session)}/chat/probe`,
-    )
-      .then((res) => { if (active) setChatProbe(res); })
-      .catch(() => { if (active) setChatProbe({ available: false }); });
-    return () => { active = false; };
+    let inFlight = false;
+    const path = `/api/v1/devices/${encodeURIComponent(deviceId)}/sessions/${encodeURIComponent(session)}/chat/probe`;
+    const runProbe = (initial: boolean) => {
+      if (inFlight) return;
+      inFlight = true;
+      void request<ChatProbeResult>(path)
+        .then((res) => {
+          if (!active) return;
+          setChatProbe((prev) =>
+            prev.available === res.available &&
+            prev.agentKind === res.agentKind &&
+            prev.sessionId === res.sessionId &&
+            prev.cwd === res.cwd
+              ? prev
+              : res,
+          );
+        })
+        .catch(() => {
+          if (active && initial) setChatProbe({ available: false });
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    runProbe(true);
+    const timer = setInterval(() => runProbe(false), 5000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
   }, [canChatCap, deviceId, session, request]);
 
   const setViewMode = (next: ViewMode) => {
@@ -403,7 +427,7 @@ export default function TerminalView({
       <div className="terminal-heading"><strong>{session}</strong><span>{deviceName}</span></div>
       {canChatCap && <div className="mode-switch" role="tablist" aria-label="操控模式">
         <button type="button" role="tab" aria-selected={viewMode === "cli"} data-testid="mode-cli" className={viewMode === "cli" ? "active" : ""} onClick={() => setViewMode("cli")}><TerminalSquare aria-hidden="true" />CLI</button>
-        <button type="button" role="tab" aria-selected={viewMode === "chat"} data-testid="mode-chat" className={viewMode === "chat" ? "active" : ""} disabled={!chatProbe.available} title={chatProbe.available ? `切换到聊天操控（${chatProbe.agentKind ?? "Agent"}）` : "当前会话未检测到受支持的 AI Agent 日志"} onClick={() => setViewMode("chat")}><MessageSquare aria-hidden="true" />聊天</button>
+        <button type="button" role="tab" aria-selected={viewMode === "chat"} data-testid="mode-chat" className={viewMode === "chat" ? "active" : ""} disabled={!chatProbe.available} title={chatProbe.available ? `切换到聊天操控（${chatProbe.agentKind ?? "Agent"}）` : "当前终端未运行受支持的 AI Agent（请先在 CLI 中启动 Claude Code 或 Codex）"} onClick={() => setViewMode("chat")}><MessageSquare aria-hidden="true" />聊天</button>
       </div>}
       <span className="terminal-state" data-testid="terminal-state" data-state={connection.kind} title={transfer || stateText(connection)}>
         <span className={`state-dot ${connection.kind}`} aria-hidden="true" />

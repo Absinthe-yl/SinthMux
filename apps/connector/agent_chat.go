@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,19 @@ type paneInfo struct {
 	Command string
 }
 
+type procInfo struct {
+	PID       int
+	Name      string
+	Args      string
+	StartedAt time.Time
+}
+
+type activeAgent struct {
+	kind      string
+	startedAt time.Time
+	resumed   bool
+}
+
 // queryPaneInfo is a variable so unit tests can stub tmux pane inspection.
 var queryPaneInfo = func(ctx context.Context, session string) (paneInfo, error) {
 	out, err := runTmux(ctx, "list-panes", "-t", paneTarget(session), "-F", "#{pane_pid}|#{pane_current_path}|#{pane_current_command}")
@@ -44,7 +58,8 @@ var queryPaneInfo = func(ctx context.Context, session string) (paneInfo, error) 
 		if len(parts) < 2 {
 			continue
 		}
-		info := paneInfo{CWD: parts[1]}
+		pid, _ := strconv.Atoi(strings.TrimSpace(parts[0]))
+		info := paneInfo{PID: pid, CWD: parts[1]}
 		if len(parts) == 3 {
 			info.Command = parts[2]
 		}
@@ -53,9 +68,12 @@ var queryPaneInfo = func(ctx context.Context, session string) (paneInfo, error) 
 	return paneInfo{}, &tmuxError{code: "not_found", message: "session not found"}
 }
 
+// queryPaneDescendants is a variable so unit tests can stub descendant process inspection.
+var queryPaneDescendants = listDescendantProcesses
+
 type agentAdapter interface {
 	kind() string
-	discover(cwd string) (filePath, sessionID string, ok bool)
+	discover(cwd string, minModTime time.Time) (filePath, sessionID string, ok bool)
 	parseLine(raw []byte, seq *int64) []protocol.ChatEvent
 }
 
@@ -134,7 +152,7 @@ func encodeClaudeProjectDir(cwd string) string {
 	return replacer.Replace(cleaned)
 }
 
-func newestJSONLInDir(dir string) (string, time.Time, bool) {
+func newestJSONLInDir(dir string, minModTime time.Time) (string, time.Time, bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", time.Time{}, false
@@ -147,6 +165,9 @@ func newestJSONLInDir(dir string) (string, time.Time, bool) {
 		}
 		info, err := entry.Info()
 		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if !minModTime.IsZero() && info.ModTime().Before(minModTime) {
 			continue
 		}
 		if bestPath == "" || info.ModTime().After(bestMod) {
@@ -195,15 +216,15 @@ type claudeAdapter struct{}
 
 func (claudeAdapter) kind() string { return "claude" }
 
-func (claudeAdapter) discover(cwd string) (string, string, bool) {
+func (claudeAdapter) discover(cwd string, minModTime time.Time) (string, string, bool) {
 	// Support explicit test override directory first.
 	if custom := strings.TrimSpace(os.Getenv("SINTHMUX_AGENT_CHAT_DIR")); custom != "" {
-		if p, _, ok := newestJSONLInDir(filepath.Join(custom, "claude")); ok {
+		if p, _, ok := newestJSONLInDir(filepath.Join(custom, "claude"), minModTime); ok {
 			if real, ok := allowedChatPath(p); ok && jsonlMatchesCWD(real, cwd) {
 				return real, strings.TrimSuffix(filepath.Base(real), ".jsonl"), true
 			}
 		}
-		if p, _, ok := newestJSONLInDir(custom); ok {
+		if p, _, ok := newestJSONLInDir(custom, minModTime); ok {
 			if real, ok := allowedChatPath(p); ok && jsonlMatchesCWD(real, cwd) {
 				if looksLikeClaudeFile(real) {
 					return real, strings.TrimSuffix(filepath.Base(real), ".jsonl"), true
@@ -217,7 +238,7 @@ func (claudeAdapter) discover(cwd string) (string, string, bool) {
 	}
 	base := filepath.Join(home, ".claude", "projects")
 	encoded := encodeClaudeProjectDir(cwd)
-	if p, _, ok := newestJSONLInDir(filepath.Join(base, encoded)); ok {
+	if p, _, ok := newestJSONLInDir(filepath.Join(base, encoded), minModTime); ok {
 		if real, ok := allowedChatPath(p); ok {
 			return real, strings.TrimSuffix(filepath.Base(real), ".jsonl"), true
 		}
@@ -233,7 +254,7 @@ func (claudeAdapter) discover(cwd string) (string, string, bool) {
 		if !d.IsDir() {
 			continue
 		}
-		p, mod, ok := newestJSONLInDir(filepath.Join(base, d.Name()))
+		p, mod, ok := newestJSONLInDir(filepath.Join(base, d.Name()), minModTime)
 		if !ok {
 			continue
 		}
@@ -374,7 +395,7 @@ type codexAdapter struct{}
 
 func (codexAdapter) kind() string { return "codex" }
 
-func (codexAdapter) discover(cwd string) (string, string, bool) {
+func (codexAdapter) discover(cwd string, minModTime time.Time) (string, string, bool) {
 	searchRoots := []string{}
 	if custom := strings.TrimSpace(os.Getenv("SINTHMUX_AGENT_CHAT_DIR")); custom != "" {
 		searchRoots = append(searchRoots, filepath.Join(custom, "codex"), custom)
@@ -394,6 +415,9 @@ func (codexAdapter) discover(cwd string) (string, string, bool) {
 			}
 			info, err := d.Info()
 			if err != nil || !info.Mode().IsRegular() {
+				return nil
+			}
+			if !minModTime.IsZero() && info.ModTime().Before(minModTime) {
 				return nil
 			}
 			real, ok := allowedChatPath(p)
@@ -663,31 +687,121 @@ var queryPaneScreen = func(ctx context.Context, session string) string {
 	return out
 }
 
-func detectPaneAgentHint(ctx context.Context, session string, info paneInfo) string {
-	cmd := strings.ToLower(info.Command)
+func parsePSEtime(raw string) (time.Duration, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, false
+	}
+	var days int
+	rest := raw
+	if dStr, after, hasDays := strings.Cut(raw, "-"); hasDays {
+		d, err := strconv.Atoi(dStr)
+		if err != nil || d < 0 {
+			return 0, false
+		}
+		days = d
+		rest = after
+	}
+	parts := strings.Split(rest, ":")
+	switch len(parts) {
+	case 2:
+		m, err1 := strconv.Atoi(parts[0])
+		s, err2 := strconv.Atoi(parts[1])
+		if err1 != nil || err2 != nil || m < 0 || s < 0 || m >= 60 || s >= 60 {
+			return 0, false
+		}
+		return time.Duration(days)*24*time.Hour + time.Duration(m)*time.Minute + time.Duration(s)*time.Second, true
+	case 3:
+		h, err1 := strconv.Atoi(parts[0])
+		m, err2 := strconv.Atoi(parts[1])
+		s, err3 := strconv.Atoi(parts[2])
+		if err1 != nil || err2 != nil || err3 != nil || h < 0 || m < 0 || s < 0 || m >= 60 || s >= 60 {
+			return 0, false
+		}
+		if days > 0 && h >= 24 {
+			return 0, false
+		}
+		return time.Duration(days)*24*time.Hour + time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(s)*time.Second, true
+	default:
+		return 0, false
+	}
+}
+
+func matchAgentProcess(p procInfo) (kind string, resumed bool) {
+	name := strings.ToLower(strings.TrimSpace(p.Name))
+	lowerArgs := strings.ToLower(p.Args)
+	switch {
+	case name == "codex" || strings.HasPrefix(name, "codex-") || strings.Contains(lowerArgs, "@openai/codex") || strings.Contains(lowerArgs, "codex.js"):
+		kind = "codex"
+	case name == "claude" || strings.HasPrefix(name, "claude-") || strings.Contains(lowerArgs, "@anthropic-ai/claude-code"):
+		kind = "claude"
+	default:
+		return "", false
+	}
+	if strings.Contains(lowerArgs, "--resume") || strings.Contains(lowerArgs, " resume") || strings.Contains(lowerArgs, "--continue") || strings.Contains(lowerArgs, " -c ") || strings.HasSuffix(lowerArgs, " -c") {
+		resumed = true
+	}
+	return kind, resumed
+}
+
+func isRuntimeProcess(name string) bool {
+	name = strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(name)), ".exe"))
+	return name == "node" || name == "bun" || name == "deno"
+}
+
+func detectActiveAgent(ctx context.Context, session string, info paneInfo) activeAgent {
+	cmd := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(info.Command)), ".exe"))
+	var descendants []procInfo
+	if info.PID > 0 {
+		descendants = queryPaneDescendants(ctx, info.PID)
+	}
+
+	var best activeAgent
+	var hasMatch bool
+	for _, d := range descendants {
+		kind, resumed := matchAgentProcess(d)
+		if kind == "" {
+			continue
+		}
+		if !hasMatch || (!d.StartedAt.IsZero() && (best.startedAt.IsZero() || d.StartedAt.After(best.startedAt))) || (d.StartedAt.IsZero() && best.startedAt.IsZero()) {
+			best = activeAgent{kind: kind, startedAt: d.StartedAt, resumed: resumed}
+			hasMatch = true
+		}
+	}
+	if hasMatch {
+		return best
+	}
+
 	if strings.Contains(cmd, "codex") {
-		return "codex"
+		return activeAgent{kind: "codex"}
 	}
 	if strings.Contains(cmd, "claude") {
-		return "claude"
+		return activeAgent{kind: "claude"}
 	}
-	screen := strings.ToLower(queryPaneScreen(ctx, session))
-	hasCodex := strings.Contains(screen, "openai codex") || strings.Contains(screen, "ask codex")
-	hasClaude := strings.Contains(screen, "claude code") || strings.Contains(screen, "auto mode")
-	if hasCodex && !hasClaude {
-		return "codex"
+
+	runtimeActive := isRuntimeProcess(cmd)
+	var runtimeStart time.Time
+	for _, d := range descendants {
+		if !isRuntimeProcess(d.Name) {
+			continue
+		}
+		runtimeActive = true
+		if !d.StartedAt.IsZero() && (runtimeStart.IsZero() || d.StartedAt.After(runtimeStart)) {
+			runtimeStart = d.StartedAt
+		}
 	}
-	if hasClaude && !hasCodex {
-		return "claude"
+	if runtimeActive {
+		screen := strings.ToLower(queryPaneScreen(ctx, session))
+		hasCodex := strings.Contains(screen, "openai codex") || strings.Contains(screen, "ask codex")
+		hasClaude := strings.Contains(screen, "claude code") || strings.Contains(screen, "auto mode") || strings.Contains(screen, "bypass permissions")
+		if hasCodex && !hasClaude {
+			return activeAgent{kind: "codex", startedAt: runtimeStart}
+		}
+		if hasClaude && !hasCodex {
+			return activeAgent{kind: "claude", startedAt: runtimeStart}
+		}
 	}
-	sess := strings.ToLower(session)
-	if strings.Contains(sess, "codex") {
-		return "codex"
-	}
-	if strings.Contains(sess, "claude") {
-		return "claude"
-	}
-	return ""
+	return activeAgent{}
 }
 
 func discoverSessionChat(ctx context.Context, session string) (discoveredChat, error) {
@@ -695,38 +809,28 @@ func discoverSessionChat(ctx context.Context, session string) (discoveredChat, e
 	if err != nil {
 		return discoveredChat{}, err
 	}
-	hint := detectPaneAgentHint(ctx, session, info)
-	if hint != "" {
-		for _, adapter := range chatAdapters {
-			if adapter.kind() != hint {
-				continue
-			}
-			if p, sid, ok := adapter.discover(info.CWD); ok {
-				return discoveredChat{adapter: adapter, filePath: p, sessionID: sid, cwd: info.CWD}, nil
-			}
-		}
+	active := detectActiveAgent(ctx, session, info)
+	if active.kind == "" {
+		return discoveredChat{cwd: info.CWD}, nil
 	}
-	// No explicit hint (or hinted adapter has no log yet): pick the most recently updated log across all adapters.
-	var best discoveredChat
-	var bestMod time.Time
+	var matched agentAdapter
 	for _, adapter := range chatAdapters {
-		p, sid, ok := adapter.discover(info.CWD)
-		if !ok {
-			continue
-		}
-		fi, err := os.Stat(p)
-		if err != nil {
-			continue
-		}
-		if best.adapter == nil || fi.ModTime().After(bestMod) {
-			best = discoveredChat{adapter: adapter, filePath: p, sessionID: sid, cwd: info.CWD}
-			bestMod = fi.ModTime()
+		if adapter.kind() == active.kind {
+			matched = adapter
+			break
 		}
 	}
-	if best.adapter != nil {
-		return best, nil
+	if matched == nil {
+		return discoveredChat{cwd: info.CWD}, nil
 	}
-	return discoveredChat{cwd: info.CWD}, nil
+	var minModTime time.Time
+	if !active.startedAt.IsZero() && !active.resumed {
+		minModTime = active.startedAt.Add(-5 * time.Second)
+	}
+	if p, sid, ok := matched.discover(info.CWD, minModTime); ok {
+		return discoveredChat{adapter: matched, filePath: p, sessionID: sid, cwd: info.CWD}, nil
+	}
+	return discoveredChat{adapter: matched, cwd: info.CWD}, nil
 }
 
 func readAllChatEvents(adapter agentAdapter, filePath string) ([]protocol.ChatEvent, int64, error) {
@@ -790,6 +894,16 @@ func handleAgentChat(ctx context.Context, request protocol.RPCRequest) (*protoco
 		}, nil
 	}
 	// agent.chat.history
+	if found.filePath == "" {
+		return &protocol.ChatResult{
+			Available: true,
+			AgentKind: found.adapter.kind(),
+			SessionID: "",
+			CWD:       found.cwd,
+			Events:    []protocol.ChatEvent{},
+			HasMore:   false,
+		}, nil
+	}
 	limit := protocol.DefaultChatHistory
 	var before int64
 	if request.Chat != nil {
@@ -896,23 +1010,39 @@ func (c *chatStreams) reportClose(id, reason string) {
 	})
 }
 
-func (c *chatStreams) sendBatch(id, agentKind string, events []protocol.ChatEvent) error {
+func (c *chatStreams) sendBatch(id, agentKind string, events []protocol.ChatEvent, reset bool) error {
+	if len(events) == 0 {
+		if !reset {
+			return nil
+		}
+		payload, err := json.Marshal(protocol.ChatEventBatch{AgentKind: agentKind, Reset: true, Events: []protocol.ChatEvent{}})
+		if err != nil {
+			return err
+		}
+		return c.send(protocol.Envelope{
+			Version:    protocol.Version,
+			Type:       protocol.MessageStreamData,
+			StreamData: &protocol.StreamData{StreamID: id, Data: payload},
+		})
+	}
+	first := true
 	for len(events) > 0 {
 		batch := []protocol.ChatEvent{events[0]}
 		events = events[1:]
 		for len(events) > 0 {
 			candidate := append(batch, events[0])
-			raw, err := json.Marshal(protocol.ChatEventBatch{AgentKind: agentKind, Events: candidate})
+			raw, err := json.Marshal(protocol.ChatEventBatch{AgentKind: agentKind, Reset: reset && first, Events: candidate})
 			if err != nil || len(raw) > protocol.MaxChatFrameBytes {
 				break
 			}
 			batch = candidate
 			events = events[1:]
 		}
-		payload, err := json.Marshal(protocol.ChatEventBatch{AgentKind: agentKind, Events: batch})
+		payload, err := json.Marshal(protocol.ChatEventBatch{AgentKind: agentKind, Reset: reset && first, Events: batch})
 		if err != nil {
 			return err
 		}
+		first = false
 		if err := c.send(protocol.Envelope{
 			Version:    protocol.Version,
 			Type:       protocol.MessageStreamData,
@@ -933,16 +1063,21 @@ func (c *chatStreams) run(ctx context.Context, id, session string) {
 		c.reportClose(id, "no supported agent session found")
 		return
 	}
-	events, offset, err := readAllChatEvents(found.adapter, found.filePath)
-	if err != nil {
-		c.reportClose(id, "cannot open agent chat log")
-		return
-	}
+	var offset int64
 	var seq int64
-	if len(events) > 0 {
-		seq = events[len(events)-1].Seq
+	if found.filePath != "" {
+		events, initialOffset, readErr := readAllChatEvents(found.adapter, found.filePath)
+		if readErr != nil {
+			c.reportClose(id, "cannot open agent chat log")
+			return
+		}
+		offset = initialOffset
+		if len(events) > 0 {
+			seq = events[len(events)-1].Seq
+		}
 	}
 	var partial []byte
+	ticksSinceDiscover := 0
 	ticker := time.NewTicker(chatPollInterval)
 	defer ticker.Stop()
 
@@ -951,6 +1086,63 @@ func (c *chatStreams) run(ctx context.Context, id, session string) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+		ticksSinceDiscover++
+		if found.filePath == "" {
+			if ticksSinceDiscover >= 3 {
+				ticksSinceDiscover = 0
+				next, discErr := discoverSessionChat(ctx, session)
+				if discErr == nil {
+					if next.adapter == nil {
+						c.reportClose(id, "agent session ended")
+						return
+					}
+					if next.filePath != "" {
+						events, nextOffset, readErr := readAllChatEvents(next.adapter, next.filePath)
+						if readErr == nil {
+							found = next
+							offset = nextOffset
+							partial = nil
+							if len(events) > 0 {
+								seq = events[len(events)-1].Seq
+							} else {
+								seq = 0
+							}
+							if err := c.sendBatch(id, found.adapter.kind(), events, true); err != nil {
+								return
+							}
+						}
+					}
+				}
+			}
+			continue
+		}
+		if ticksSinceDiscover >= 10 {
+			ticksSinceDiscover = 0
+			next, discErr := discoverSessionChat(ctx, session)
+			if discErr == nil {
+				if next.adapter == nil {
+					c.reportClose(id, "agent session ended")
+					return
+				}
+				if next.filePath != "" && next.filePath != found.filePath {
+					events, nextOffset, readErr := readAllChatEvents(next.adapter, next.filePath)
+					if readErr == nil {
+						found = next
+						offset = nextOffset
+						partial = nil
+						if len(events) > 0 {
+							seq = events[len(events)-1].Seq
+						} else {
+							seq = 0
+						}
+						if err := c.sendBatch(id, found.adapter.kind(), events, true); err != nil {
+							return
+						}
+						continue
+					}
+				}
+			}
 		}
 		real, ok := allowedChatPath(found.filePath)
 		if !ok {
@@ -1001,7 +1193,7 @@ func (c *chatStreams) run(ctx context.Context, id, session string) {
 			}
 		}
 		if len(batch) > 0 {
-			if err := c.sendBatch(id, found.adapter.kind(), batch); err != nil {
+			if err := c.sendBatch(id, found.adapter.kind(), batch, false); err != nil {
 				return
 			}
 		}
