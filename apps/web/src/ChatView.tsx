@@ -1,5 +1,5 @@
-import { ChevronUp, FileCode2, Sparkles, Wrench } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ChevronUp, FileCode2, RotateCw, Sparkles, Wrench } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { useAPI } from "./QueryScope";
 import {
   ChatConnection,
@@ -13,11 +13,15 @@ export default function ChatView({
   deviceId,
   session,
   agentKind,
+  canUpload,
+  onDropFiles,
   onSwitchToCLI,
 }: {
   deviceId: string;
   session: string;
   agentKind?: string;
+  canUpload?: boolean;
+  onDropFiles?: (files: File[]) => void;
   onSwitchToCLI: () => void;
 }) {
   const { request } = useAPI();
@@ -26,50 +30,60 @@ export default function ChatView({
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState("");
   const [error, setError] = useState("");
   const [streamState, setStreamState] = useState<ChatConnectionState>("connecting");
   const listRef = useRef<HTMLDivElement>(null);
+  const connRef = useRef<ChatConnection | null>(null);
   const stickBottom = useRef(true);
+  const activeRef = useRef(true);
 
-  useEffect(() => {
-    let active = true;
+  const loadInitialHistory = useCallback(() => {
     setLoading(true);
     setError("");
     void request<ChatHistoryResult>(
       `/api/v1/devices/${encodeURIComponent(deviceId)}/sessions/${encodeURIComponent(session)}/chat/history?limit=50`,
     )
       .then((res) => {
-        if (!active) return;
+        if (!activeRef.current) return;
         setEvents(res.events ?? []);
         setNextCursor(res.nextCursor ?? 0);
         setHasMore(Boolean(res.hasMore));
       })
       .catch((err) => {
-        if (!active) return;
+        if (!activeRef.current) return;
         setError(err instanceof Error ? err.message : "无法读取会话记录");
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (activeRef.current) setLoading(false);
       });
+  }, [deviceId, session, request]);
+
+  useEffect(() => {
+    activeRef.current = true;
+    setLoadMoreError("");
+    loadInitialHistory();
 
     const conn = new ChatConnection(
       deviceId,
       session,
       {
-        onState: (state) => { if (active) setStreamState(state); },
+        onState: (state) => { if (activeRef.current) setStreamState(state); },
         onBatch: (batch) => {
-          if (!active) return;
+          if (!activeRef.current) return;
           setEvents((prev) => (batch.reset ? batch.events : mergeChatEvents(prev, batch.events)));
         },
       },
       request,
     );
+    connRef.current = conn;
     conn.start();
     return () => {
-      active = false;
+      activeRef.current = false;
+      connRef.current = null;
       conn.dispose();
     };
-  }, [deviceId, session, request]);
+  }, [deviceId, session, request, loadInitialHistory]);
 
   useEffect(() => {
     if (stickBottom.current && listRef.current) {
@@ -80,6 +94,7 @@ export default function ChatView({
   const loadOlder = async () => {
     if (!hasMore || loadingMore || nextCursor <= 0) return;
     setLoadingMore(true);
+    setLoadMoreError("");
     stickBottom.current = false;
     try {
       const res = await request<ChatHistoryResult>(
@@ -88,8 +103,24 @@ export default function ChatView({
       setEvents((prev) => mergeChatEvents(res.events ?? [], prev));
       setNextCursor(res.nextCursor ?? 0);
       setHasMore(Boolean(res.hasMore));
-    } catch { /* keep existing */ } finally {
+    } catch (err) {
+      setLoadMoreError(err instanceof Error ? err.message : "加载更早消息失败");
+    } finally {
       setLoadingMore(false);
+    }
+  };
+
+  const onDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (canUpload && onDropFiles && event.dataTransfer?.types.includes("Files")) {
+      event.preventDefault();
+    }
+  };
+
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (canUpload && onDropFiles && files.length > 0) {
+      event.preventDefault();
+      onDropFiles(files);
     }
   };
 
@@ -98,6 +129,8 @@ export default function ChatView({
       className="chat-view"
       data-testid="chat-view"
       ref={listRef}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
       onClick={(event) => {
         const target = event.target as HTMLElement | null;
         if (target && !target.closest("button, summary, a, pre") && document.activeElement instanceof HTMLElement) {
@@ -115,6 +148,16 @@ export default function ChatView({
           <span className={`chat-live-dot${streamState === "live" ? " live" : ""}`} aria-hidden="true" />
           <Sparkles aria-hidden="true" />
           <span>{agentKind ? agentKind.toUpperCase() : "AGENT"} · {streamState === "live" ? "实时同步" : streamState === "connecting" ? "连接中…" : streamState === "reconnecting" ? "重连中…" : "已断开"}</span>
+          {(streamState === "closed" || streamState === "reconnecting") && (
+            <button
+              type="button"
+              className="chat-reconnect-btn"
+              data-testid="chat-reconnect"
+              onClick={() => connRef.current?.reconnectNow()}
+            >
+              <RotateCw aria-hidden="true" />重新连接
+            </button>
+          )}
         </div>
 
         {hasMore && (
@@ -122,9 +165,20 @@ export default function ChatView({
             <ChevronUp aria-hidden="true" />{loadingMore ? "加载中…" : "加载更早消息"}
           </button>
         )}
+        {loadMoreError && (
+          <div className="chat-load-error" data-testid="chat-load-more-error" role="alert">
+            <span>{loadMoreError}</span>
+            <button type="button" className="text-button" onClick={() => void loadOlder()}>重试</button>
+          </div>
+        )}
 
         {loading && <div className="chat-empty">正在读取 Agent 对话历史…</div>}
-        {!loading && error && <div className="chat-empty error">{error}</div>}
+        {!loading && error && (
+          <div className="chat-empty error" data-testid="chat-history-error" role="alert">
+            <span>{error}</span>{" "}
+            <button type="button" className="text-button" data-testid="chat-retry-history" onClick={loadInitialHistory}>重试</button>
+          </div>
+        )}
         {!loading && !error && events.length === 0 && (
           <div className="chat-empty">暂无结构化对话记录，在下方输入框发送指令即可开始。</div>
         )}

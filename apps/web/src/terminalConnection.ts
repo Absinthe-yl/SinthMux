@@ -50,6 +50,8 @@ export class TerminalConnection {
   private ticketAbort: AbortController | undefined;
   private live = false;
   private waitingRetry = false;
+  private lastSentCols = 0;
+  private lastSentRows = 0;
 
   constructor(private readonly deviceId: string, private readonly session: string, private readonly handlers: Handlers, private readonly request: APIClient["request"]) {
     window.addEventListener("online", this.probeNow);
@@ -98,8 +100,13 @@ export class TerminalConnection {
   resize() {
     if (this.socket?.readyState !== WebSocket.OPEN) return;
     const { cols, rows } = this.handlers.size();
-    try { this.socket.send(JSON.stringify({ type: "resize", cols, rows })); }
-    catch { this.fail("连接已断开"); }
+    if (cols <= 0 || rows <= 0) return;
+    if (cols === this.lastSentCols && rows === this.lastSentRows) return;
+    try {
+      this.socket.send(JSON.stringify({ type: "resize", cols, rows }));
+      this.lastSentCols = cols;
+      this.lastSentRows = rows;
+    } catch { this.fail("连接已断开"); }
   }
 
   // Reconnect at once, also after the session was reported as ended.
@@ -179,10 +186,19 @@ export class TerminalConnection {
     if (!current()) return;
     this.clearTimers();
 
+    const initialSize = this.handlers.size();
+    const query = new URLSearchParams();
+    if (initialSize.cols > 0 && initialSize.rows > 0) {
+      query.set("cols", String(initialSize.cols));
+      query.set("rows", String(initialSize.rows));
+    }
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(`${scheme}//${location.host}/ws/v1/terminal`, ["sinthmux.v1", `sinthmux.ticket.${ticket}`]);
+    const wsURL = `${scheme}//${location.host}/ws/v1/terminal${query.size ? `?${query.toString()}` : ""}`;
+    const socket = new WebSocket(wsURL, ["sinthmux.v1", `sinthmux.ticket.${ticket}`]);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
+    this.lastSentCols = initialSize.cols;
+    this.lastSentRows = initialSize.rows;
     this.timer(timings.handshake, () => { if (current()) this.fail("连接终端超时"); });
     let gotOutput = false;
 

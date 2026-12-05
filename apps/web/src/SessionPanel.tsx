@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { BellOff, ListChecks, Pencil, Pin, PinOff, Plus, Terminal, Trash2 } from "lucide-react";
 import ActionDialog from "./ActionDialog";
 import { useAPI } from "./QueryScope";
@@ -103,6 +103,13 @@ export default function SessionPanel({ deviceId, platform, online, canManage, ca
   };
   const names = sessions.data?.sessions.map((session) => session.name) ?? [];
   const namesKey = names.join("\0");
+  const prevOnline = useRef(online);
+  useEffect(() => {
+    if (!prevOnline.current && online) {
+      setBatchErrors({});
+    }
+    prevOnline.current = online;
+  }, [online]);
   useEffect(() => {
     if (!batch) return;
     const valid = new Set(names);
@@ -117,6 +124,14 @@ export default function SessionPanel({ deviceId, platform, online, canManage, ca
       const next = new Set<string>();
       for (const name of current) {
         if (valid.has(name)) next.add(name); else changed = true;
+      }
+      return changed ? next : current;
+    });
+    setBatchErrors((current) => {
+      const next: Record<string, string> = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(current)) {
+        if (valid.has(k)) next[k] = v; else changed = true;
       }
       return changed ? next : current;
     });
@@ -150,19 +165,19 @@ export default function SessionPanel({ deviceId, platform, online, canManage, ca
   return <div className="sessions">
     <div className="sessions-header"><strong>会话 <span>{sessions.data?.sessions.length ?? "—"}</span></strong>
       <span className="sessions-header-actions">
-        {online && canManage && canClose && names.length > 0 && <button className="new-session-button" type="button" data-testid="batch-toggle" aria-pressed={batch} onClick={() => { setBatch(!batch); setSelected(new Set()); setBatchErrors({}); }}><ListChecks />{batch ? "完成" : "批量管理"}</button>}
+        {(batch || (online && canManage && canClose && names.length > 0)) && <button className="new-session-button" type="button" data-testid="batch-toggle" aria-pressed={batch} onClick={() => { setBatch(!batch); setSelected(new Set()); setBatchErrors({}); }}><ListChecks />{batch ? "完成" : "批量管理"}</button>}
         {online && canManage && !batch && <button className="new-session-button" type="button" onClick={() => { setCreating(!creating); setInputError(""); action.reset(); }}><Plus />新建会话</button>}
       </span>
     </div>
     {batch && <div className="batch-bar">
-      <label><input type="checkbox" data-testid="batch-select-all" checked={names.length > 0 && selected.size === names.length} onChange={(event) => setSelected(event.target.checked ? new Set(names) : new Set())} />全选</label>
-      <button type="button" className="danger-text" data-testid="batch-close" disabled={selected.size === 0 || batchBusy} onClick={() => setBatchConfirm(true)}>关闭所选 ({selected.size})</button>
+      <label><input type="checkbox" data-testid="batch-select-all" disabled={!online || batchBusy || names.length === 0} checked={names.length > 0 && selected.size === names.length} onChange={(event) => setSelected(event.target.checked ? new Set(names) : new Set())} />全选</label>
+      <button type="button" className="danger-text" data-testid="batch-close" disabled={!online || selected.size === 0 || batchBusy} onClick={() => setBatchConfirm(true)}>关闭所选 ({selected.size})</button>
     </div>}
-    {creating && <form className="session-form create-form" onSubmit={create}><label className="sr-only" htmlFor={`new-session-${deviceId}`}>新会话名称</label><input id={`new-session-${deviceId}`} autoFocus placeholder="会话名称" value={newName} onChange={(event) => setNewName(event.target.value)} maxLength={64} disabled={action.isPending} /><button type="submit" disabled={action.isPending}>创建</button><button type="button" className="subtle-button" onClick={() => setCreating(false)}>取消</button></form>}
+    {creating && <form className="session-form create-form" onSubmit={create}><label className="sr-only" htmlFor={`new-session-${deviceId}`}>新会话名称</label><input id={`new-session-${deviceId}`} autoFocus placeholder="会话名称" value={newName} onChange={(event) => setNewName(event.target.value)} maxLength={64} disabled={action.isPending} /><button type="submit" disabled={action.isPending}>创建</button><button type="button" className="subtle-button" onClick={() => { setCreating(false); setInputError(""); action.reset(); }}>取消</button></form>}
     {!online && <p className="session-note">设备离线</p>}
     {online && !canManage && <p className="session-note">{canOpen ? "设备代理尚不支持会话管理" : "当前角色只能查看会话列表"}</p>}
     {inputError && <div className="notice error">{inputError}</div>}
-    {action.isError && <div className="notice error">操作失败：{action.error.message}</div>}
+    {!closing && action.isError && action.variables?.kind !== "close" && <div className="notice error">操作失败：{action.error.message}</div>}
     {clear.isError && <div className="notice error">清除提醒失败：{clear.error.message}</div>}
     {online && (sessions.isPending ? <p className="session-note">正在读取会话…</p> : sessions.isError ? <div className="notice error">读取失败：{sessions.error.message} <button className="text-button" type="button" onClick={() => sessions.refetch()}>重试</button>{repairNeeded && <div className="session-repair"><p>在这台设备上运行修复命令，会自动安装 tmux 并更新设备代理{platform === "windows" ? "（在 PowerShell 中运行）" : ""}：</p><pre>{repairCommand}</pre><button className="text-button" type="button" onClick={() => { void copyText(repairCommand).then((ok) => setRepairCopied(ok)); }}>{repairCopied ? "已复制" : "复制修复命令"}</button></div>}</div> : sessions.data.sessions.length === 0 ? <p className="session-note empty-sessions">暂无会话</p> : <ul className="session-list">{sessions.data.sessions.map((session) => {
       const notice = noticeFor(session.name);
@@ -175,7 +190,7 @@ export default function SessionPanel({ deviceId, platform, online, canManage, ca
           <button type="button" className={isPinned ? "active" : ""} title={isPinned ? "取消置顶" : "置顶"} aria-label={`${isPinned ? "取消置顶" : "置顶"} ${session.name}`} aria-pressed={isPinned} data-testid={`pin-${session.name}`} onClick={() => onTogglePin(session.name)}>{isPinned ? <PinOff /> : <Pin />}</button>
           {online && canManage && <><button type="button" title={`重命名 ${session.name}`} aria-label={`重命名 ${session.name}`} disabled={action.isPending} onClick={() => { setRenaming(session.name); setRenameName(session.name); setInputError(""); action.reset(); }}><Pencil /></button>{canClose && <button type="button" className="delete-button" title={`关闭 ${session.name}`} aria-label={`关闭 ${session.name}`} disabled={action.isPending} onClick={() => { action.reset(); setClosing(session.name); }}><Trash2 /></button>}</>}
         </div>}
-        {renaming === session.name && <form className="session-form rename-form" onSubmit={rename}><label className="sr-only" htmlFor={`rename-${deviceId}-${session.name}`}>新的会话名称</label><input id={`rename-${deviceId}-${session.name}`} autoFocus value={renameName} maxLength={64} onChange={(event) => setRenameName(event.target.value)} disabled={action.isPending} /><button type="submit" disabled={action.isPending}>保存</button><button type="button" className="subtle-button" onClick={() => setRenaming(null)}>取消</button></form>}
+        {renaming === session.name && <form className="session-form rename-form" onSubmit={rename}><label className="sr-only" htmlFor={`rename-${deviceId}-${session.name}`}>新的会话名称</label><input id={`rename-${deviceId}-${session.name}`} autoFocus value={renameName} maxLength={64} onChange={(event) => setRenameName(event.target.value)} disabled={action.isPending} /><button type="submit" disabled={action.isPending}>保存</button><button type="button" className="subtle-button" onClick={() => { setRenaming(null); setInputError(""); action.reset(); }}>取消</button></form>}
       </li>;
     })}</ul>)}
     {closing && <ActionDialog title="关闭会话" description={`确定关闭“${closing}”？会话中的程序也会结束。`} confirmLabel="关闭会话" destructive busy={action.isPending} error={action.isError ? action.error.message : undefined} onClose={() => { setClosing(null); action.reset(); }} onSubmit={() => action.mutate({ kind: "close", name: closing })} />}

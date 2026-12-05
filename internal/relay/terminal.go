@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -164,6 +165,20 @@ func (h *TerminalHandler) pingBrowser(ctx context.Context, cancel context.Cancel
 	}
 }
 
+func parseTerminalDim(raw string, fallback, maxVal uint16) uint16 {
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 1 {
+		return fallback
+	}
+	if v > int(maxVal) {
+		return maxVal
+	}
+	return uint16(v)
+}
+
 func NewTerminalHandler(manager *Manager) *TerminalHandler {
 	return &TerminalHandler{Manager: manager, tickets: make(map[string]terminalTicket)}
 }
@@ -296,7 +311,9 @@ func (h *TerminalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if isChat {
 		id, events, stop, err = h.Manager.OpenStreamKind(ctx, item.deviceID, item.session, protocol.StreamKindChat, 0, 0)
 	} else {
-		id, events, stop, err = h.Manager.OpenStream(ctx, item.deviceID, item.session, 80, 24)
+		cols := parseTerminalDim(r.URL.Query().Get("cols"), 80, 1000)
+		rows := parseTerminalDim(r.URL.Query().Get("rows"), 24, 500)
+		id, events, stop, err = h.Manager.OpenStream(ctx, item.deviceID, item.session, cols, rows)
 	}
 	if err != nil {
 		if ctx.Err() == nil {

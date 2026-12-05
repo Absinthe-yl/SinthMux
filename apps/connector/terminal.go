@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/sinthmux/sinthmux/pkg/protocol"
 )
@@ -146,19 +147,54 @@ func writeAll(w io.Writer, data []byte) error {
 	return nil
 }
 
+const (
+	submitBurstGap = 150 * time.Millisecond
+	postCRGap      = 80 * time.Millisecond
+)
+
 // startInputWriter drains queued input frames into stream.pty off the WebSocket
 // reader goroutine so backpressure in one terminal cannot stall RPCs, pings, or
 // other terminal streams on the connector.
 func (s *terminalStreams) startInputWriter(id string, stream *terminalStream) {
 	go func() {
+		var lastNonCR time.Time
+		var lastCR time.Time
 		for {
 			select {
 			case <-stream.closed:
 				return
 			case chunk := <-stream.in:
+				isStandaloneCR := len(chunk) == 1 && chunk[0] == '\r'
+				var wait time.Duration
+				if !lastCR.IsZero() {
+					if remaining := postCRGap - time.Since(lastCR); remaining > wait {
+						wait = remaining
+					}
+				}
+				if isStandaloneCR && !lastNonCR.IsZero() {
+					if remaining := submitBurstGap - time.Since(lastNonCR); remaining > wait {
+						wait = remaining
+					}
+				}
+				if wait > 0 {
+					timer := time.NewTimer(wait)
+					select {
+					case <-stream.closed:
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+				}
 				if err := writeAll(stream.pty, chunk); err != nil {
 					s.terminate(id, stream, "terminal input failed: "+err.Error(), true)
 					return
+				}
+				now := time.Now()
+				if isStandaloneCR {
+					lastCR = now
+				} else if len(chunk) > 0 {
+					lastCR = time.Time{}
+					lastNonCR = now
 				}
 			}
 		}

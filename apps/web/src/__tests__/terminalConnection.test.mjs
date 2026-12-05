@@ -10,7 +10,7 @@ class Socket {
   static instances = [];
   readyState = 0;
   frames = [];
-  constructor() { Socket.instances.push(this); }
+  constructor(url) { this.url = String(url); Socket.instances.push(this); }
   send(data) { this.frames.push(typeof data === "string" ? data : new Uint8Array(data)); }
   close() { this.readyState = 3; }
 }
@@ -113,4 +113,29 @@ test("分块之间关闭 socket 不继续发送", async (t) => {
   socket.send = (data) => { socket.frames.push(new Uint8Array(data)); socket.readyState = 3; };
   assert.equal(conn.send(new Uint8Array(50000)), "partial");
   assert.equal(socket.frames.length, 1);
+});
+
+test("连接 URL 携带初始 cols/rows，尺寸未变化时不重复发送 resize", async (t) => {
+  globalThis.window = new EventTarget();
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  globalThis.location = { protocol: "http:", host: "sinthmux.test" };
+  globalThis.WebSocket = Socket;
+  let dims = { cols: 132, rows: 40 };
+  const conn = new TerminalConnection("device", "session", {
+    onState() {}, onOutput() {}, onReset() {}, size: () => dims,
+  }, async () => ({ ticket: "dim-test" }));
+  t.after(() => conn.dispose());
+  conn.start();
+  await Promise.resolve();
+  const socket = Socket.instances.at(-1);
+  assert.match(socket.url, /\?cols=132&rows=40$/);
+  socket.readyState = Socket.OPEN;
+  socket.onopen();
+  assert.equal(socket.frames.length, 0, "onopen should not send redundant resize when unchanged");
+  conn.resize();
+  assert.equal(socket.frames.length, 0, "resize should skip unchanged dims");
+  dims = { cols: 140, rows: 42 };
+  conn.resize();
+  assert.equal(socket.frames.length, 1);
+  assert.equal(socket.frames[0], JSON.stringify({ type: "resize", cols: 140, rows: 42 }));
 });

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -476,4 +477,72 @@ func TestTerminalCloseHandshakeHasHardDeadline(t *testing.T) {
 	terminalWait(t, h.browserWrites, "Close 帧写入被阻塞")
 	// Close 已开始且无活跃应用写，硬关闭仍须突破 closing 标记。
 	h.assertStopped(t, id)
+}
+
+func TestTerminalInitialDimensionsFromQuery(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		query    string
+		wantCols uint16
+		wantRows uint16
+	}{
+		{name: "custom", query: "?cols=142&rows=38", wantCols: 142, wantRows: 38},
+		{name: "invalid_fallback", query: "?cols=0&rows=abc", wantCols: 80, wantRows: 24},
+		{name: "clamped", query: "?cols=9999&rows=9999", wantCols: 1000, wantRows: 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := NewManager()
+			registered := make(chan *connectorConnection, 1)
+			device, _ := terminalPipePeer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.CloseNow()
+				connector := manager.Register("device", conn)
+				defer manager.Unregister("device", connector)
+				registered <- connector
+				for {
+					if _, _, err := conn.Read(r.Context()); err != nil {
+						return
+					}
+				}
+			}), nil)
+			<-registered
+
+			handler := NewTerminalHandler(manager)
+			ticket, err := handler.Issue("device", "work")
+			if err != nil {
+				t.Fatal(err)
+			}
+			finished := make(chan struct{})
+			browser, _ := terminalPipePeer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(finished)
+				r.URL.RawQuery = strings.TrimPrefix(tc.query, "?")
+				handler.ServeHTTP(w, r)
+			}), &websocket.DialOptions{
+				Subprotocols: []string{"sinthmux.v1", "sinthmux.ticket." + ticket},
+				HTTPHeader:   http.Header{"Origin": {"http://localhost:5173"}},
+			})
+			defer browser.CloseNow()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, payload, err := device.Read(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var envelope protocol.Envelope
+			if err := json.Unmarshal(payload, &envelope); err != nil || envelope.StreamOpen == nil {
+				t.Fatalf("open stream: %s, %v", payload, err)
+			}
+			if envelope.StreamOpen.Cols != tc.wantCols || envelope.StreamOpen.Rows != tc.wantRows {
+				t.Fatalf("got %dx%d, want %dx%d", envelope.StreamOpen.Cols, envelope.StreamOpen.Rows, tc.wantCols, tc.wantRows)
+			}
+			_ = browser.CloseNow()
+			// Drain stream.close written to device net.Pipe so defer stop() completes.
+			_, _, _ = device.Read(ctx)
+			terminalWait(t, finished, "handler exit")
+		})
+	}
 }

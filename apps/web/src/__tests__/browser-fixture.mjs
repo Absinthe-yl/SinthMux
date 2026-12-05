@@ -3,7 +3,13 @@ export function installServer(initial = {}) {
   localStorage.setItem("sinthmux-theme", "dark");
   const server = window.__server = {
     user: "A", session: 1, authenticated: false, github: true,
-    requests: [], holds: [], pending: [], sockets: [], meFailure: null,
+    deviceOnline: true,
+    deleteSessionFailure: null,
+    membersFailure: null,
+    tokensFailure: null,
+    emptyMembers: false,
+    emptyTokens: false,
+    requests: [], holds: [], pending: [], sockets: [], meFailure: null, statusFailure: null,
     ...initial,
     release() { for (const done of this.pending.splice(0)) done(); this.holds = []; }
   };
@@ -19,7 +25,10 @@ export function installServer(initial = {}) {
     let status = 200;
     let data;
     const user = server.user;
-    if (path === "/api/v1/system/status") data = { status: "ok", version: "test", authMode: "formal", connectedDevices: 1, githubLoginEnabled: server.github };
+    if (path === "/api/v1/system/status") {
+      if (server.statusFailure) return Response.json({ error: "status unavailable" }, { status: server.statusFailure });
+      data = { status: "ok", version: "test", authMode: "formal", connectedDevices: 1, githubLoginEnabled: server.github };
+    }
     else if (path === "/api/v1/auth/token") {
       const token = JSON.parse(init.body).token;
       if (token === "invalid") { status = 401; data = { error: "invalid login token" }; }
@@ -30,13 +39,24 @@ export function installServer(initial = {}) {
       { id: `extra-${user}`, name: `额外空间${user}`, kind: "team", role: "owner" }
     ], csrf: `csrf-${user}-${server.session}` };
     else if (path === "/api/v1/auth/logout") { server.authenticated = false; status = 204; }
-    else if (path === "/api/v1/devices") data = { devices: [{ id: "shared-device", spaceId: `space-${user}`, name: `设备${user}`, platform: "darwin", architecture: "arm64", status: "online", capabilities: ["tmux.sessions.manage"] }] };
-    else if (path === "/api/v1/auth/tokens" && method === "GET") data = { tokens: [{ id: "current-token", name: `令牌${user}`, expiresAt: "2099-01-01" }] };
+    else if (path === "/api/v1/devices") data = { devices: [{ id: "shared-device", spaceId: `space-${user}`, name: `设备${user}`, platform: "darwin", architecture: "arm64", status: server.deviceOnline ? "online" : "offline", capabilities: ["tmux.sessions.manage"] }] };
+    else if (path === "/api/v1/auth/tokens" && method === "GET") {
+      if (server.tokensFailure) { status = server.tokensFailure; data = { error: "tokens unavailable" }; }
+      else data = { tokens: server.emptyTokens ? [] : [{ id: "current-token", name: `令牌${user}`, expiresAt: "2099-01-01" }] };
+    }
     else if (path === "/api/v1/auth/tokens" && method === "POST") data = { token: `secret-${user}-${server.session}` };
     else if (path === "/api/v1/auth/tokens/current-token" && method === "DELETE") { server.authenticated = false; status = 204; }
     else if (path === "/api/v1/spaces" && method === "POST") data = { id: `extra-${user}`, name: `额外空间${user}`, kind: "team", role: "owner" };
-    else if (path.endsWith("/members")) data = { members: [{ userId: user, name: `成员${user}`, role: "owner" }] };
-    else if (path.endsWith("/sessions")) data = { sessions: [{ name: `会话${user}`, windows: 1, attached: false, createdAt: 1 }] };
+    else if (path.endsWith("/device-pairings") && method === "POST") data = { code: "smp_test_code", expiresAt: "2099-01-01", hubUrl: "https://sinthmux.test" };
+    else if (path.endsWith("/members")) {
+      if (server.membersFailure) { status = server.membersFailure; data = { error: "members unavailable" }; }
+      else data = { members: server.emptyMembers ? [] : [{ userId: user, name: `成员${user}`, role: "owner" }] };
+    }
+    else if (path.endsWith("/sessions") && method === "GET") data = { sessions: [{ name: `会话${user}`, windows: 1, attached: false, createdAt: 1 }] };
+    else if (path.includes("/sessions/") && method === "DELETE") {
+      if (server.deleteSessionFailure) { status = server.deleteSessionFailure.status; data = { error: server.deleteSessionFailure.error }; }
+      else status = 204;
+    }
     else if (path.endsWith("/ticket")) data = { ticket: "offline-test" };
     else throw new Error(`未模拟的请求：${key}`);
     const body = JSON.stringify(data);

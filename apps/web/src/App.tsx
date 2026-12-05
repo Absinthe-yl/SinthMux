@@ -86,6 +86,10 @@ function Login({ githubEnabled, theme, onToggleTheme, onLogin }: { githubEnabled
   const [error, setError] = useState("");
   const [githubNotice, setGithubNotice] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const helpRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (showHelp) helpRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [showHelp]);
   async function submit(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError("");
     try {
@@ -122,7 +126,7 @@ function Login({ githubEnabled, theme, onToggleTheme, onLogin }: { githubEnabled
         {error && <div className="notice error">{error}</div>}
         <p className="login-hint">没有令牌？<strong>找管理员要一个</strong>，粘贴到上面就能登录。</p>
         <button className="login-help-toggle" type="button" aria-expanded={showHelp} onClick={() => setShowHelp(!showHelp)}>我是管理员</button>
-        {showHelp && <div className="login-help">
+        {showHelp && <div className="login-help" ref={helpRef}>
           <div className="login-help-row"><span>邀请成员</span><p>成员 › 添加令牌成员</p></div>
           <div className="login-help-row"><span>重置令牌</span><p>在服务器执行</p></div>
           <pre>cd ~/SinthMux && ./scripts/recovery-token.sh</pre>
@@ -200,6 +204,10 @@ function PendingWorkspace(props: ShellProps) {
   return <div className="app-frame"><Topbar {...props} /><main className="shell"><div className="empty-state"><Server /><strong>正在加载设备</strong></div></main></div>;
 }
 
+function AuthChecking() {
+  return <div className="app-frame auth-checking" aria-busy="true" aria-label="正在检查登录状态" />;
+}
+
 export default function App() {
   return <QueryScope><AppShell /></QueryScope>;
 }
@@ -212,8 +220,9 @@ function AppShell() {
     document.documentElement.dataset.theme = theme;
     try { localStorage.setItem("sinthmux-theme", theme); } catch { /* 本次访问仍可切换主题。 */ }
   }, [theme]);
-  const status = useQuery({ queryKey: ["status"], queryFn: ({ signal }) => request<Status>("/api/v1/system/status", { signal }), refetchInterval: 5000 });
+  const status = useQuery({ queryKey: ["status"], queryFn: ({ signal }) => request<Status>("/api/v1/system/status", { signal }), retry: false, refetchInterval: 5000 });
   const props = { status, theme, setTheme };
+  if (status.isPending && !status.isError) return <AuthChecking />;
   if (status.data?.authMode === "development") return <QueryScope key="development"><Workspace {...props} /></QueryScope>;
   if (status.data?.authMode !== "formal") return <PendingWorkspace {...props} />;
   return <QueryScope key={`formal:${loginEpoch}`}><AuthenticatedShell {...props} onLogin={() => { setLoginEpoch((epoch) => epoch + 1); void status.refetch(); }} /></QueryScope>;
@@ -238,9 +247,12 @@ function AuthenticatedShell({ onLogin, ...props }: ShellProps & { onLogin: () =>
       }
     }
   });
-  // 临时网络/服务故障保留已有身份；首次无数据则等待下一次轮询恢复。
+  // 临时网络/服务故障保留已有身份；首次无数据在正式鉴权完成前不闪现“Hub 在线 / 正在加载设备”，仅在非 401 故障时显示等待恢复。
   if (expired) return <QueryScope key="login"><Login githubEnabled={props.status.data?.githubLoginEnabled ?? false} theme={props.theme} onToggleTheme={() => props.setTheme(props.theme === "dark" ? "light" : "dark")} onLogin={onLogin} /></QueryScope>;
-  if (!me.data) return <PendingWorkspace {...props} />;
+  if (!me.data) {
+    if (me.isPending && !me.isError) return <AuthChecking />;
+    return <PendingWorkspace {...props} />;
+  }
   // CSRF 在服务端按会话生成；同一账号的新会话也必须重建工作台。
   return <QueryScope key={JSON.stringify([me.data.user.id, me.data.csrf])} csrf={me.data.csrf} onUnauthorized={expire}>
     <Workspace {...props} identity={me.data} refreshIdentity={async () => { if (api.active) await me.refetch(); }} onLogout={expire} />
@@ -259,11 +271,21 @@ function Workspace({ status, theme, setTheme, identity, refreshIdentity, onLogou
   const [showMembers, setShowMembers] = useState(false);
   const [showTokens, setShowTokens] = useState(false);
   const [dialogAction, setDialogAction] = useState<DialogAction | null>(null);
+  const [dialogSeq, setDialogSeq] = useState(0);
   const [dialogName, setDialogName] = useState("");
   const [dialogGithubId, setDialogGithubId] = useState("");
   const [dialogRole, setDialogRole] = useState<Exclude<Space["role"], "owner">>("operator");
   const [dialogError, setDialogError] = useState("");
   const [dialogBusy, setDialogBusy] = useState(false);
+  const secretPanelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (secret) secretPanelRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [secret]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 6000);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const formal = !!identity;
   const devices = useQuery({ queryKey: ["devices"], queryFn: ({ signal }) => request<{ devices: Device[] }>("/api/v1/devices", { signal }), refetchInterval: 5000 });
   const userKey = formal ? me.data?.user.id : "dev";
@@ -272,8 +294,8 @@ function Workspace({ status, theme, setTheme, identity, refreshIdentity, onLogou
   const [pins, setPins] = usePref<string[]>(userKey, "pinned", []);
   const activeSpace = me.data?.spaces.find((space) => space.id === selectedSpace) ?? me.data?.spaces[0];
   const spaceSelect = useFitSelect();
-  const members = useQuery({ queryKey: ["members", activeSpace?.id], enabled: formal && showMembers && !!activeSpace, queryFn: ({ signal }) => request<{ members: Member[] }>(`/api/v1/spaces/${activeSpace!.id}/members`, { signal }) });
-  const tokens = useQuery({ queryKey: ["tokens"], enabled: formal && showTokens && !!me.data, queryFn: ({ signal }) => request<{ tokens: LoginToken[] }>("/api/v1/auth/tokens", { signal }) });
+  const members = useQuery({ queryKey: ["members", activeSpace?.id], enabled: formal && showMembers && !!activeSpace, retry: false, queryFn: ({ signal }) => request<{ members: Member[] }>(`/api/v1/spaces/${activeSpace!.id}/members`, { signal }) });
+  const tokens = useQuery({ queryKey: ["tokens"], enabled: formal && showTokens && !!me.data, retry: false, queryFn: ({ signal }) => request<{ tokens: LoginToken[] }>("/api/v1/auth/tokens", { signal }) });
   const items = (devices.data?.devices ?? []).filter((device) => !formal || device.spaceId === activeSpace?.id);
   const deviceById = new Map((devices.data?.devices ?? []).map((device) => [device.id, device]));
   const visiblePins = pins.filter((pin) => { const device = deviceById.get(splitPin(pin).deviceId); return !formal || !device || device.spaceId === activeSpace?.id; });
@@ -324,6 +346,7 @@ function Workspace({ status, theme, setTheme, identity, refreshIdentity, onLogou
   const enableDesktop = () => { void Notification.requestPermission().then((result) => setDesktopAllowed(result === "granted")); };
 
   function openDialog(action: DialogAction) {
+    setDialogSeq((n) => n + 1);
     setDialogAction(action);
     setDialogName(action.kind === "change-role" || action.kind === "remove-member" ? action.member.name : action.kind === "create-token" ? "我的登录令牌" : "");
     setDialogGithubId("");
@@ -418,18 +441,18 @@ function Workspace({ status, theme, setTheme, identity, refreshIdentity, onLogou
     <main className={`shell${activeTerminal ? " terminal-shell" : ""}`} id="top">
       {activeTerminal ? <Suspense fallback={<div className="session-note">正在打开终端…</div>}><TerminalView key={`${activeTerminal.deviceId}:${activeTerminal.session}`} {...activeTerminal} theme={theme} notification={deviceById.get(activeTerminal.deviceId)?.notifications?.find((item) => item.session === activeTerminal.session)} readOnly={formal && activeSpace?.role === "viewer"} onDismissNotification={() => { void request(`/api/v1/devices/${encodeURIComponent(activeTerminal.deviceId)}/sessions/${encodeURIComponent(activeTerminal.session)}/notification`, { method: "DELETE" }).then(() => { if (api.active) void queryClient.invalidateQueries({ queryKey: ["devices"] }); }).catch(() => {}); }} onBack={() => setActiveTerminal(null)} /></Suspense> : <>
       <div className="page-heading"><div><h1>设备 <span>{items.length}</span></h1></div><button className="refresh-button" type="button" onClick={() => { void status.refetch(); void refreshIdentity?.(); void devices.refetch(); }}><RefreshCw />刷新</button></div>
-      {formal && me.data && <div className="workspace-bar"><label>空间 <select ref={spaceSelect} aria-label="当前空间" value={activeSpace?.id ?? ""} onChange={(event) => setSelectedSpace(event.target.value)}><option value="" disabled>选择空间</option>{me.data.spaces.map((space) => <option value={space.id} key={space.id}>{space.name} · {space.role}</option>)}</select></label><button type="button" onClick={() => openDialog({ kind: "create-space" })}>新建空间</button>{activeSpace && (activeSpace.role === "owner" || activeSpace.role === "admin") && <button type="button" onClick={() => openDialog({ kind: "create-device" })}>添加设备</button>}{activeSpace && <button type="button" onClick={() => setShowMembers(!showMembers)}>成员</button>}{activeSpace?.kind === "team" && activeSpace.role === "owner" && <button type="button" className="danger-text" onClick={() => openDialog({ kind: "delete-space", space: activeSpace, deviceCount: items.length })}>删除空间</button>}<button type="button" onClick={() => setShowTokens(!showTokens)}>登录令牌</button><button type="button" onClick={logout}>退出</button></div>}
-      {formal && showMembers && activeSpace && <div className="management-panel"><div className="management-heading"><strong>成员</strong>{me.data?.user.githubId && <span>我的 GitHub ID：{me.data.user.githubId}</span>}{activeSpace.role === "owner" && <><button type="button" onClick={() => openDialog({ kind: "add-member" })}>添加令牌成员</button><button type="button" onClick={() => openDialog({ kind: "add-github-member" })}>添加 GitHub 成员</button></>}</div>{members.data?.members.map((member) => <div className="management-row" key={member.userId}><span>{member.name} · {member.role}</span>{activeSpace.role === "owner" && member.role !== "owner" && <><button type="button" onClick={() => openDialog({ kind: "change-role", member })}>修改角色</button><button type="button" onClick={() => openDialog({ kind: "remove-member", member })}>移除</button></>}</div>)}</div>}
-      {formal && showTokens && <div className="management-panel"><div className="management-heading"><strong>我的登录令牌</strong><button type="button" onClick={() => openDialog({ kind: "create-token" })}>新建令牌</button></div>{tokens.data?.tokens.map((token) => <div className="management-row" key={token.id}><span>{token.name} · {new Date(token.expiresAt).toLocaleDateString()}</span><button type="button" onClick={() => openDialog({ kind: "revoke-token", token })}>撤销</button></div>)}</div>}
-      {secret && <div className="secret-panel"><strong>{secret.label}</strong>{secret.install && <div className="os-tabs" role="tablist">{installOSOptions.map((option) => <button key={option.id} type="button" role="tab" aria-selected={secret.install?.os === option.id} className={secret.install?.os === option.id ? "active" : ""} onClick={() => { const install = secret.install!; setSecretCopied(false); setSecret({ ...secret, value: installCommand(option.id, install.hub, install.code), install: { ...install, os: option.id } }); }}>{option.label}</button>)}</div>}<pre>{secret.value}</pre>{secret.hint && <p>{secret.hint}</p>}<button type="button" onClick={() => { void copyText(secret.value).then((ok) => { if (ok) setSecretCopied(true); else setNotice("复制失败，请手动选中内容复制。"); }); }}>{secretCopied ? "已复制" : "复制"}</button><button type="button" onClick={() => setSecret(null)}>关闭</button></div>}
-      {notice && <div className="notice error">{notice}</div>}
+      {formal && me.data && <div className="workspace-bar"><label>空间 <select ref={spaceSelect} aria-label="当前空间" value={activeSpace?.id ?? ""} onChange={(event) => { setSelectedSpace(event.target.value); setSecret(null); setNotice(""); }}><option value="" disabled>选择空间</option>{me.data.spaces.map((space) => <option value={space.id} key={space.id}>{space.name} · {space.role}</option>)}</select></label><button type="button" onClick={() => openDialog({ kind: "create-space" })}>新建空间</button>{activeSpace && (activeSpace.role === "owner" || activeSpace.role === "admin") && <button type="button" onClick={() => openDialog({ kind: "create-device" })}>添加设备</button>}{activeSpace && <button type="button" onClick={() => setShowMembers(!showMembers)}>成员</button>}{activeSpace?.kind === "team" && activeSpace.role === "owner" && <button type="button" className="danger-text" onClick={() => openDialog({ kind: "delete-space", space: activeSpace, deviceCount: items.length })}>删除空间</button>}<button type="button" onClick={() => setShowTokens(!showTokens)}>登录令牌</button><button type="button" onClick={logout}>退出</button></div>}
+      {formal && showMembers && activeSpace && <div className="management-panel" data-testid="members-panel"><div className="management-heading"><strong>成员</strong>{me.data?.user.githubId && <span>我的 GitHub ID：{me.data.user.githubId}</span>}{activeSpace.role === "owner" && <><button type="button" onClick={() => openDialog({ kind: "add-member" })}>添加令牌成员</button><button type="button" onClick={() => openDialog({ kind: "add-github-member" })}>添加 GitHub 成员</button></>}</div>{members.isPending ? <p className="management-note">正在加载成员…</p> : members.isError ? <p className="management-note error">加载成员失败：{members.error.message} <button type="button" className="text-button" onClick={() => void members.refetch()}>重试</button></p> : members.data.members.length === 0 ? <p className="management-note">暂无成员</p> : members.data.members.map((member) => <div className="management-row" key={member.userId}><span>{member.name} · {member.role}</span>{activeSpace.role === "owner" && member.role !== "owner" && <><button type="button" onClick={() => openDialog({ kind: "change-role", member })}>修改角色</button><button type="button" onClick={() => openDialog({ kind: "remove-member", member })}>移除</button></>}</div>)}</div>}
+      {formal && showTokens && <div className="management-panel" data-testid="tokens-panel"><div className="management-heading"><strong>我的登录令牌</strong><button type="button" data-testid="open-create-token" onClick={() => openDialog({ kind: "create-token" })}>新建令牌</button></div>{tokens.isPending ? <p className="management-note">正在加载登录令牌…</p> : tokens.isError ? <p className="management-note error">加载令牌失败：{tokens.error.message} <button type="button" className="text-button" onClick={() => void tokens.refetch()}>重试</button></p> : tokens.data.tokens.length === 0 ? <p className="management-note">暂无登录令牌，可点击右上角「新建令牌」创建。</p> : tokens.data.tokens.map((token) => <div className="management-row" key={token.id}><span>{token.name} · {new Date(token.expiresAt).toLocaleDateString()}</span><button type="button" onClick={() => openDialog({ kind: "revoke-token", token })}>撤销</button></div>)}</div>}
+      {secret && <div className="secret-panel" ref={secretPanelRef} role="region" aria-label={secret.label}><strong>{secret.label}</strong>{secret.install && <div className="os-tabs" role="tablist">{installOSOptions.map((option) => <button key={option.id} type="button" role="tab" aria-selected={secret.install?.os === option.id} className={secret.install?.os === option.id ? "active" : ""} onClick={() => { const install = secret.install!; setSecretCopied(false); setSecret({ ...secret, value: installCommand(option.id, install.hub, install.code), install: { ...install, os: option.id } }); }}>{option.label}</button>)}</div>}<pre>{secret.value}</pre>{secret.hint && <p>{secret.hint}</p>}<button type="button" onClick={() => { void copyText(secret.value).then((ok) => { if (ok) { setSecretCopied(true); setNotice(""); } else { setNotice("复制失败，请手动选中内容复制。"); } }); }}>{secretCopied ? "已复制" : "复制"}</button><button type="button" onClick={() => setSecret(null)}>关闭</button></div>}
+      {notice && <div className="notice error dismissible" role="alert"><span>{notice}</span><button type="button" className="text-button" aria-label="关闭提示" onClick={() => setNotice("")}>关闭</button></div>}
       {devices.isError && <div className="notice error">无法读取设备列表，请确认 Hub 已启动。</div>}
       {(allNotices.length > 0 || visiblePins.length > 0) && typeof Notification !== "undefined" && Notification.permission === "default" && !desktopAllowed && <div className="notify-hint"><Bell aria-hidden="true" />会话提醒可以弹出桌面通知<button type="button" data-testid="enable-desktop-notify" onClick={enableDesktop}>开启桌面提醒</button></div>}
       {visiblePins.length > 0 && <section className="pinned-section" data-testid="pinned-section" aria-label="置顶会话"><h2><Pin aria-hidden="true" />置顶会话</h2><ul>{visiblePins.map((pin) => { const { deviceId, session } = splitPin(pin); const device = deviceById.get(deviceId); return <PinnedRow key={pin} pin={pin} device={device} canOpen={!formal || activeSpace?.role !== "viewer"} onOpen={() => device && openTerminal(device, session)} onUnpin={() => setPins((current) => current.filter((item) => item !== pin))} />; })}</ul></section>}
       <section className="device-list" aria-label="设备列表">{items.length ? items.map((device) => <DeviceCard key={device.id} device={device} role={formal ? activeSpace?.role : undefined} pins={pinActions} onRevoke={formal && (activeSpace?.role === "owner" || activeSpace?.role === "admin") ? () => openDialog({ kind: "revoke-device", device }) : undefined} expanded={expanded.includes(device.id)} onToggle={() => setExpanded((current) => current.includes(device.id) ? current.filter((id) => id !== device.id) : [...current, device.id])} onOpen={(session) => openTerminal(device, session)} />) : !devices.isError && <div className="empty-state"><Server /><strong>{devices.isPending ? "正在加载设备" : "还没有设备"}</strong><span>{devices.isPending ? "" : "添加设备并运行设备代理后，设备会出现在这里。"}</span></div>}</section>
       </>}
     </main>
-    {dialogAction && <ActionDialog key={dialogAction.kind} {...dialogText(dialogAction)} busy={dialogBusy} error={dialogError} onClose={closeDialog} onSubmit={() => void submitDialog()}>
+    {dialogAction && <ActionDialog key={`${dialogAction.kind}:${dialogSeq}`} {...dialogText(dialogAction)} busy={dialogBusy} error={dialogError} onClose={closeDialog} onSubmit={() => void submitDialog()}>
       {dialogAction.kind === "logout" && !dialogAction.hasSavedToken && <button type="button" className="dialog-secondary" disabled={dialogBusy} onClick={() => openDialog({ kind: "create-token" })}>先新建一个令牌并保存</button>}
       {["create-token", "create-space", "create-device", "add-member", "delete-space"].includes(dialogAction.kind) && <label className="dialog-field">
         <span>{dialogAction.kind === "create-token" ? "令牌名称" : dialogAction.kind === "create-space" ? "空间名称" : dialogAction.kind === "create-device" ? "设备名称" : dialogAction.kind === "delete-space" ? `输入“${dialogAction.space.name}”确认` : "成员名称"}</span>

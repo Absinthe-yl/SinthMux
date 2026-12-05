@@ -52,3 +52,62 @@ export function keySequence(key: SpecialKey, mods: Modifiers, appCursor: boolean
   if (key in ss3) return param > 1 ? `\x1b[1;${param}${ss3[key]}` : `\x1bO${ss3[key]}`;
   return param > 1 ? `\x1b[${tilde[key]};${param}~` : `\x1b[${tilde[key]}~`;
 }
+
+/**
+ * Serializes terminal input and inserts a short gap before a standalone "\r"
+ * when it immediately follows non-CR text input, so TUI paste-burst detectors
+ * (Claude Code, Codex) treat direct Enter / IME-commit+Enter as submit rather
+ * than a pasted newline while preserving keystroke order.
+ */
+export function createTerminalInputQueue(deliver: (data: string) => void, delayMs = 180) {
+  const queue: string[] = [];
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let lastNonCRAt = 0;
+  let disposed = false;
+
+  const flush = () => {
+    timer = null;
+    if (disposed) return;
+    while (queue.length > 0) {
+      const next = queue[0];
+      if (next === "\r" && lastNonCRAt > 0) {
+        const elapsed = Date.now() - lastNonCRAt;
+        if (elapsed < delayMs) {
+          timer = setTimeout(flush, delayMs - elapsed);
+          return;
+        }
+      }
+      queue.shift();
+      if (next !== "\r") lastNonCRAt = Date.now();
+      deliver(next);
+    }
+  };
+
+  return {
+    enqueue(data: string) {
+      if (disposed || !data) return;
+      if (timer !== null || queue.length > 0) {
+        queue.push(data);
+        return;
+      }
+      if (data === "\r" && lastNonCRAt > 0) {
+        const elapsed = Date.now() - lastNonCRAt;
+        if (elapsed < delayMs) {
+          queue.push(data);
+          timer = setTimeout(flush, delayMs - elapsed);
+          return;
+        }
+      }
+      if (data !== "\r") lastNonCRAt = Date.now();
+      deliver(data);
+    },
+    dispose() {
+      disposed = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      queue.length = 0;
+    },
+  };
+}

@@ -105,6 +105,9 @@ func TestHubStartsBrokerLoginAndRejectsForgedCallback(t *testing.T) {
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("forged callback=%d", response.Code)
 	}
+	if !strings.Contains(response.Header().Get("Content-Type"), "text/html") || !strings.Contains(response.Body.String(), "返回登录页") {
+		t.Fatalf("forged broker callback should render friendly HTML error page: %s", response.Body.String())
+	}
 }
 
 func TestFormalStoreIntegration(t *testing.T) {
@@ -419,6 +422,12 @@ func TestFormalStoreIntegration(t *testing.T) {
 	oauth.githubCallback(replayed, callbackRequest)
 	if replayed.Code != 400 {
 		t.Fatalf("OAuth state replay=%d", replayed.Code)
+	}
+	if ct := replayed.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("OAuth callback error Content-Type=%q, want text/html", ct)
+	}
+	if !strings.Contains(replayed.Body.String(), "返回登录页") || !strings.Contains(replayed.Body.String(), `href="http://127.0.0.1:5173/"`) {
+		t.Fatalf("OAuth callback error page missing home link: %s", replayed.Body.String())
 	}
 }
 

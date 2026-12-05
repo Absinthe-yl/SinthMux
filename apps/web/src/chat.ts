@@ -53,12 +53,19 @@ export function mergeChatEvents(existing: ChatEvent[], incoming: ChatEvent[]): C
   return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
 }
 
+export const composerSubmitDelayMs = 200;
+
 /**
  * Formats multi-line prompt text and optional uploaded file paths for injection
- * into a tmux terminal. Uses bracketed paste when the terminal has enabled it
- * so multi-line prompts are submitted as one block rather than line-by-line.
+ * into a tmux terminal as two decoupled parts: the body (wrapped in bracketed
+ * paste when enabled) and a standalone "\r" submit byte sent after a pause so
+ * Claude/Codex TUI paste-burst detection treats "\r" as submit, not newline.
  */
-export function formatComposerPayload(text: string, uploadedPaths: string[], bracketedPaste: boolean): string {
+export function formatComposerSubmission(
+  text: string,
+  uploadedPaths: string[],
+  bracketedPaste: boolean,
+): { body: string; submit: string } | null {
   const trimmed = text.trim();
   const parts: string[] = [];
   if (uploadedPaths.length > 0) {
@@ -67,12 +74,18 @@ export function formatComposerPayload(text: string, uploadedPaths: string[], bra
   if (trimmed) {
     parts.push(trimmed);
   }
-  if (parts.length === 0) return "";
+  if (parts.length === 0) return null;
   const combined = parts.join(" ");
-  if (bracketedPaste && (combined.includes("\n") || uploadedPaths.length > 0)) {
-    return `\x1b[200~${combined}\x1b[201~\r`;
-  }
-  return `${combined}\r`;
+  const body =
+    bracketedPaste && (combined.includes("\n") || uploadedPaths.length > 0)
+      ? `\x1b[200~${combined}\x1b[201~`
+      : combined;
+  return { body, submit: "\r" };
+}
+
+export function formatComposerPayload(text: string, uploadedPaths: string[], bracketedPaste: boolean): string {
+  const submission = formatComposerSubmission(text, uploadedPaths, bracketedPaste);
+  return submission ? `${submission.body}${submission.submit}` : "";
 }
 
 export type ChatConnectionState = "connecting" | "live" | "reconnecting" | "closed";
@@ -98,6 +111,20 @@ export class ChatConnection {
 
   start() {
     if (this.disposed) return;
+    void this.connect();
+  }
+
+  reconnectNow() {
+    if (this.disposed) return;
+    this.backoffMs = 1000;
+    this.clearTimers();
+    if (this.socket) {
+      this.socket.onclose = null;
+      this.socket.onmessage = null;
+      this.socket.onerror = null;
+      try { this.socket.close(1000, "client reconnect"); } catch { /* ignore */ }
+      this.socket = null;
+    }
     void this.connect();
   }
 

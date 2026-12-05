@@ -1,5 +1,5 @@
 import { ArrowUp, Paperclip, X } from "lucide-react";
-import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { pasteFiles } from "./paste";
 
 const quickPrompts = [
@@ -13,16 +13,31 @@ export default function ChatComposer({
   readOnly,
   busy,
   onSend,
+  onRegisterAttach,
 }: {
   canUpload: boolean;
   readOnly?: boolean;
   busy?: boolean;
-  onSend: (text: string, files: File[]) => Promise<void> | void;
+  onSend: (text: string, files: File[]) => Promise<boolean | void> | boolean | void;
+  onRegisterAttach?: (handler: ((files: File[]) => void) | null) => void;
 }) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
+  const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+
+  const appendFiles = useCallback((incoming: File[]) => {
+    if (!canUpload || readOnly || incoming.length === 0) return;
+    setFiles((prev) => [...prev, ...incoming]);
+    textarea.current?.focus();
+  }, [canUpload, readOnly]);
+
+  useEffect(() => {
+    if (!onRegisterAttach) return;
+    onRegisterAttach(appendFiles);
+    return () => onRegisterAttach(null);
+  }, [onRegisterAttach, appendFiles]);
 
   useEffect(() => {
     const el = textarea.current;
@@ -44,9 +59,11 @@ export default function ChatComposer({
     if (!text.trim() && files.length === 0) return;
     const currentText = text;
     const currentFiles = files;
-    setText("");
-    setFiles([]);
-    await onSend(currentText, currentFiles);
+    const ok = await onSend(currentText, currentFiles);
+    if (ok !== false) {
+      setText("");
+      setFiles([]);
+    }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -61,13 +78,39 @@ export default function ChatComposer({
     const pasted = pasteFiles(event.clipboardData);
     if (pasted.length === 0) return;
     event.preventDefault();
-    setFiles((prev) => [...prev, ...pasted]);
+    appendFiles(pasted);
+  };
+
+  const onDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!canUpload || !event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    setDragging(true);
+  };
+
+  const onDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setDragging(false);
+    }
+  };
+
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    setDragging(false);
+    const dropped = Array.from(event.dataTransfer?.files ?? []);
+    if (!canUpload || dropped.length === 0) return;
+    event.preventDefault();
+    appendFiles(dropped);
   };
 
   const canSend = !busy && (text.trim().length > 0 || files.length > 0);
 
   return (
-    <div className="chat-composer" data-testid="chat-composer">
+    <div
+      className={`chat-composer${dragging ? " dragging" : ""}`}
+      data-testid="chat-composer"
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       <div className="chat-composer-bar">
         <div className="chat-quick-chips">
           {quickPrompts.map((chip) => (

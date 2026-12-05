@@ -122,14 +122,18 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .empty-sessions { margin: 12px 0 2px; }
 .notice { margin-bottom: 10px; padding: 9px 11px; border-radius: 7px; font-size: 11px; }
 .notice.error { border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); }
+.notice.dismissible { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.management-note { margin: 8px 0 4px; color: var(--muted); font-size: 12px; }
+.management-note.error { color: var(--danger); }
+.auth-checking { min-height: 100vh; }
 .text-button { margin-left: 6px; padding: 0; border: 0; background: none; color: inherit; font-size: inherit; font-weight: 700; text-decoration: underline; }
 .empty-state { min-height: 190px; display: grid; justify-items: center; align-content: center; gap: 9px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); background: var(--surface); text-align: center; }
 .empty-state svg { width: 24px; height: 24px; color: var(--accent); }
 .empty-state strong { color: var(--ink); font-size: 13px; }
 .empty-state span { font-size: 11px; }
 .terminal-shell { width: min(1220px, calc(100% - 36px)); padding: 18px 0 24px; }
-.terminal-page { display: flex; flex-direction: column; height: calc(100dvh - 104px); min-height: 520px; overflow: hidden; border: 1px solid var(--line); border-radius: 22px; background: var(--glass-strong); backdrop-filter: blur(24px) saturate(180%); -webkit-backdrop-filter: blur(24px) saturate(180%); box-shadow: var(--glass-shadow), var(--glass-highlight); }
-.terminal-toolbar { flex: 0 0 auto; min-height: 54px; display: flex; align-items: center; gap: 14px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(18px) saturate(170%); -webkit-backdrop-filter: blur(18px) saturate(170%); }
+.terminal-page { display: flex; flex-direction: column; height: calc(100dvh - 104px); min-height: min(520px, calc(100dvh - 104px)); overflow: hidden; border: 1px solid var(--line); border-radius: 22px; background: var(--glass-strong); backdrop-filter: blur(24px) saturate(180%); -webkit-backdrop-filter: blur(24px) saturate(180%); box-shadow: var(--glass-shadow), var(--glass-highlight); }
+.terminal-toolbar { position: relative; z-index: 20; flex: 0 0 auto; min-height: 54px; display: flex; align-items: center; gap: 14px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(18px) saturate(170%); -webkit-backdrop-filter: blur(18px) saturate(170%); }
 .terminal-back { display: inline-flex; align-items: center; gap: 5px; padding: 6px 11px 6px 8px; border: 1px solid transparent; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; }
 .terminal-back:hover { border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
 .terminal-back svg, .terminal-expand svg { width: 15px; height: 15px; }
@@ -138,8 +142,9 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .terminal-heading span, .terminal-state { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .terminal-state { margin-left: auto; padding: 3px 9px; border-radius: 999px; background: var(--surface-alt); border: 1px solid var(--line); font-size: 11px; }
 .terminal-expand { display: grid; place-items: center; padding: 5px; border: 0; background: none; color: var(--muted); }
-.terminal-surface { flex: 1; min-height: 0; padding: 14px; background: var(--terminal-bg); }
-.terminal-surface .xterm { height: 100%; }
+.terminal-surface { flex: 1; min-height: 0; padding: 14px; display: flex; flex-direction: column; overflow: hidden; background: var(--terminal-bg); }
+.terminal-viewport-host { flex: 1; min-height: 0; width: 100%; height: 100%; padding: 0; overflow: hidden; }
+.terminal-viewport-host .xterm { height: 100%; }
 .terminal-tools { display: flex; align-items: center; gap: 4px; }
 .terminal-tools button { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); }
 .terminal-tools button:hover:not(:disabled) { background: var(--surface-alt); border-color: var(--line); color: var(--ink); }
@@ -148,8 +153,10 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .terminal-tools svg { width: 15px; height: 15px; }
 .terminal-page.with-keys .terminal-surface { flex: 1; min-height: 0; }
 .terminal-keys { display: grid; gap: 6px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--surface-alt); }
-.key-row { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
-.key-row::-webkit-scrollbar { display: none; }
+.key-row { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (pointer: coarse), (max-width: 600px) {
+  .key-row { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; -webkit-overflow-scrolling: touch; }
+}
 .key-tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .key-tabs::-webkit-scrollbar { display: none; }
 .key-tabs button { flex: 0 0 auto; height: 26px; padding: 0 11px; border: 1px solid transparent; border-radius: 13px; background: transparent; color: var(--muted); font-size: 12px; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
@@ -167,24 +174,26 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .command-line button svg { width: 17px; height: 17px; }
 @media (min-width: 601px) and (max-width: 1024px) {
   .terminal-shell { width: calc(100% - 24px); padding-top: 12px; }
-  .terminal-surface { height: calc(100dvh - 190px); }
-  .terminal-page.with-keys .terminal-surface { height: calc(100dvh - 330px); min-height: 260px; }
+}
+@media (min-width: 601px) and (max-height: 700px) {
+  .terminal-shell { padding: 10px 0 12px; }
+  .terminal-page { height: calc(100dvh - 84px); min-height: 280px; }
 }
 /* Phones and touch tablets: the terminal fills the visible viewport, which
    shrinks to sit above the on-screen keyboard (--terminal-viewport, set in JS). */
 @media (pointer: coarse), (max-width: 600px) {
   .terminal-shell { width: 100%; padding: 0; }
-  .terminal-page { position: fixed; inset: 0 0 auto; z-index: 20; height: var(--terminal-viewport, 100dvh); display: flex; flex-direction: column; border: 0; border-radius: 0; }
+  .terminal-page { position: fixed; inset: 0 0 auto; z-index: 40; height: var(--terminal-viewport, 100dvh); display: flex; flex-direction: column; border: 0; border-radius: 0; }
   .terminal-page .terminal-surface, .terminal-page.with-keys .terminal-surface { flex: 1; height: auto; min-height: 0; }
   .terminal-toolbar { padding-top: max(9px, env(safe-area-inset-top)); }
 }
 .user-name { color: var(--ink); font-size: 12px; }
 .login-shell { min-height: 100vh; display: grid; place-items: center; padding: 24px; position: relative; }
 .login-theme { position: absolute; top: 24px; right: 24px; }
-.login-card { width: min(400px, 100%); padding: 36px 30px 26px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); text-align: center; box-shadow: 0 18px 60px #0000000b; }
-.login-mark { width: 72px; height: 72px; display: block; margin: 0 auto; border-radius: 16px; object-fit: cover; }
-.login-card h1 { margin: 22px 0 6px; font-size: 29px; letter-spacing: -.05em; }
-.login-card p { margin: 0 0 34px; color: var(--muted); font-size: 13px; }
+.login-card { width: min(400px, 100%); padding: 28px 28px 24px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); text-align: center; box-shadow: 0 18px 60px #0000000b; }
+.login-mark { width: 64px; height: 64px; display: block; margin: 0 auto; border-radius: 16px; object-fit: cover; }
+.login-card h1 { margin: 16px 0 6px; font-size: 28px; letter-spacing: -.05em; }
+.login-card p { margin: 0 0 22px; color: var(--muted); font-size: 13px; }
 .github-login { display: block; width: 100%; padding: 13px; border: 1px solid var(--accent); border-radius: 9px; background: var(--accent); color: var(--page); font-size: 14px; font-weight: 700; text-align: center; text-decoration: none; }
 .github-login:hover { opacity: .88; }
 .login-token-toggle { display: block; margin: 20px auto 0; padding: 6px 10px; border: 0; background: none; color: var(--muted); font-size: 12px; }
@@ -216,7 +225,7 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .management-row { border-top: 1px solid var(--line); }
 .management-panel button, .device-revoke { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); font-size: 11px; }
 .management-panel button:hover, .device-revoke:hover { border-color: var(--accent); color: var(--accent); }
-.action-dialog { width: min(440px, calc(100% - 32px)); max-height: calc(100dvh - 32px); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: 0 24px 70px #0004; }
+.action-dialog { position: fixed; inset: 0; margin: auto; z-index: 100; width: min(440px, calc(100% - 32px)); max-height: calc(100dvh - 32px); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: 0 24px 70px #0004; }
 .action-dialog::backdrop { background: #10171599; }
 .action-dialog form { padding: 24px; }
 .action-dialog h2 { margin: 0; font-size: 18px; letter-spacing: -.03em; }
@@ -352,6 +361,10 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .chat-load-more { align-self: center; display: inline-flex; align-items: center; gap: 4px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--glass-strong); box-shadow: var(--glass-highlight); color: var(--muted); font-size: 12px; cursor: pointer; }
 .chat-load-more:hover { color: var(--accent); border-color: var(--accent); }
 .chat-load-more svg { width: 13px; height: 13px; }
+.chat-load-error { align-self: center; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--danger-soft); color: var(--danger); font-size: 12px; }
+.chat-reconnect-btn { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--accent); font-size: 11px; font-weight: 600; cursor: pointer; }
+.chat-reconnect-btn svg { width: 11px; height: 11px; }
+.chat-composer.dragging { border-top-color: var(--accent); background: var(--accent-soft); }
 .chat-empty { margin: auto; padding: 32px 20px; text-align: center; color: var(--muted); font-size: 13px; }
 .chat-empty.error { color: var(--danger); }
 .chat-msg { display: flex; animation: chatIn 190ms var(--spring); }
@@ -409,13 +422,16 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 @media (pointer: coarse), (max-width: 600px) {
   html.terminal-open, html.terminal-open body { overflow: hidden; overscroll-behavior: none; height: 100%; }
   .terminal-page { border-radius: 0; min-height: 0; box-shadow: none; }
-  .terminal-toolbar { gap: 8px; padding: max(8px, env(safe-area-inset-top)) 10px 8px; min-height: 50px; }
+  .terminal-toolbar { flex-wrap: wrap; gap: 8px; padding: max(8px, env(safe-area-inset-top)) 10px 8px; min-height: 50px; }
   .terminal-back { width: 34px; height: 34px; padding: 0; justify-content: center; font-size: 0; gap: 0; flex-shrink: 0; }
   .terminal-heading { flex: 1; min-width: 0; }
   .terminal-heading strong { font-size: 14px; }
   .mode-switch button { height: 28px; padding: 0 10px; font-size: 12px; }
   .terminal-state { margin-left: 0; padding: 0; border: 0; background: transparent; flex-shrink: 0; }
-  .terminal-state .state-label { display: none; }
+  .terminal-state:not(.has-transfer) .state-label { display: none; }
+  .terminal-state.has-transfer { order: 10; flex: 1 0 100%; max-width: 100%; display: flex; align-items: flex-start; gap: 6px; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-alt); white-space: normal; overflow: visible; }
+  .terminal-state.has-transfer .state-dot { margin-top: 4px; }
+  .terminal-state.has-transfer .state-label { display: inline; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; color: var(--ink); }
   .terminal-state .state-dot { display: inline-block; }
   .desktop-only-tool { display: none !important; }
   .mobile-more-wrap { display: inline-flex; }

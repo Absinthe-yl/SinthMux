@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -675,21 +676,21 @@ func (s *Server) githubStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.OAuth.ClientID == "" || s.OAuth.ClientSecret == "" {
-		respond(w, 503, map[string]string{"error": "GitHub login not configured"})
+		s.respondOAuthError(w, 503, "当前服务尚未配置 GitHub 登录。", "GitHub login not configured")
 		return
 	}
 	if !s.rateLimit(s.clientAddress(r)) {
-		respond(w, 429, map[string]string{"error": "too many attempts"})
+		s.respondOAuthError(w, 429, "登录尝试过于频繁，请稍后再试。", "too many attempts")
 		return
 	}
 	state, err := Random()
 	if err != nil {
-		respond(w, 500, map[string]string{"error": "randomness unavailable"})
+		s.respondOAuthError(w, 500, "服务器暂时无法生成安全状态，请稍后重试。", "randomness unavailable")
 		return
 	}
 	verifier, err := Random()
 	if err != nil {
-		respond(w, 500, map[string]string{"error": "randomness unavailable"})
+		s.respondOAuthError(w, 500, "服务器暂时无法生成安全状态，请稍后重试。", "randomness unavailable")
 		return
 	}
 	s.mu.Lock()
@@ -700,7 +701,7 @@ func (s *Server) githubStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(s.states) > 10000 {
 		s.mu.Unlock()
-		respond(w, 429, map[string]string{"error": "too many login attempts"})
+		s.respondOAuthError(w, 429, "当前登录请求过多，请稍后再试。", "too many login attempts")
 		return
 	}
 	s.states[state] = OAuthState{Verifier: verifier, Expires: time.Now().Add(10 * time.Minute)}
@@ -714,13 +715,13 @@ func (s *Server) githubStart(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 	if s.BrokerEnabled() {
-		respond(w, 404, map[string]string{"error": "direct GitHub login disabled"})
+		s.respondOAuthError(w, 404, "当前实例已启用统一登录服务，请从登录页重新发起。", "direct GitHub login disabled")
 		return
 	}
 	state := r.URL.Query().Get("state")
 	cookie, err := r.Cookie("sinthmux_oauth_state")
 	if err != nil || state == "" || cookie.Value != state {
-		respond(w, 400, map[string]string{"error": "invalid OAuth state"})
+		s.respondOAuthError(w, 400, "登录状态校验失败，请返回登录页重新尝试。", "invalid OAuth state")
 		return
 	}
 	s.mu.Lock()
@@ -728,12 +729,12 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 	delete(s.states, state)
 	s.mu.Unlock()
 	if !ok || time.Now().After(transaction.Expires) {
-		respond(w, 400, map[string]string{"error": "expired OAuth state"})
+		s.respondOAuthError(w, 400, "登录授权已过期，请返回登录页重试。", "expired OAuth state")
 		return
 	}
 	code := r.URL.Query().Get("code")
 	if code == "" {
-		respond(w, 400, map[string]string{"error": "missing OAuth code"})
+		s.respondOAuthError(w, 400, "未收到 GitHub 授权码，请返回登录页重试。", "missing OAuth code")
 		return
 	}
 	values := url.Values{"client_id": {s.OAuth.ClientID}, "client_secret": {s.OAuth.ClientSecret}, "code": {code}, "redirect_uri": {strings.TrimRight(s.OAuth.PublicURL, "/") + "/api/v1/auth/github/callback"}, "code_verifier": {transaction.Verifier}}
@@ -742,7 +743,7 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 	githubCtx, cancelGitHub := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancelGitHub()
 	if _, err := http.NewRequestWithContext(githubCtx, "POST", s.OAuth.TokenURL, strings.NewReader("")); err != nil {
-		respond(w, 500, map[string]string{"error": "OAuth request failed"})
+		s.respondOAuthError(w, 500, "构造 GitHub 授权请求失败，请返回登录页重试。", "OAuth request failed")
 		return
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -758,7 +759,7 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 		return req, nil
 	})
 	if err != nil {
-		respond(w, 502, map[string]string{"error": "GitHub unavailable"})
+		s.respondOAuthError(w, 502, "暂时无法连接 GitHub，请返回登录页稍后重试。", "GitHub unavailable")
 		return
 	}
 	defer response.Body.Close()
@@ -767,11 +768,11 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 		Error       string `json:"error"`
 	}
 	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&exchange) != nil || exchange.AccessToken == "" {
-		respond(w, 502, map[string]string{"error": "GitHub authorization failed"})
+		s.respondOAuthError(w, 502, "GitHub 授权验证失败，请返回登录页重新登录。", "GitHub authorization failed")
 		return
 	}
 	if _, err := http.NewRequestWithContext(githubCtx, "GET", s.OAuth.UserURL, nil); err != nil {
-		respond(w, 500, map[string]string{"error": "GitHub request failed"})
+		s.respondOAuthError(w, 500, "构造 GitHub 用户信息请求失败，请返回登录页重试。", "GitHub request failed")
 		return
 	}
 	profile, err := doWithRetry(githubCtx, client, func(ctx context.Context) (*http.Request, error) {
@@ -784,7 +785,7 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 		return request, nil
 	})
 	if err != nil {
-		respond(w, 502, map[string]string{"error": "GitHub unavailable"})
+		s.respondOAuthError(w, 502, "暂时无法读取 GitHub 账号信息，请返回登录页稍后重试。", "GitHub unavailable")
 		return
 	}
 	defer profile.Body.Close()
@@ -793,22 +794,41 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 		Login string `json:"login"`
 	}
 	if profile.StatusCode != 200 || json.NewDecoder(io.LimitReader(profile.Body, 4096)).Decode(&info) != nil || info.ID <= 0 {
-		respond(w, 502, map[string]string{"error": "GitHub profile failed"})
+		s.respondOAuthError(w, 502, "读取 GitHub 账号资料失败，请返回登录页重试。", "GitHub profile failed")
 		return
 	}
 	user, err := s.Store.GithubUser(r.Context(), info.ID, info.Login)
 	if err != nil {
-		respond(w, 403, map[string]string{"error": "user disabled"})
+		s.respondOAuthError(w, 403, "当前账号已被禁用或无法加入，请联系管理员。", "user disabled")
 		return
 	}
 	secret, _, err := s.Store.NewSession(r.Context(), user.ID, "")
 	if err != nil {
-		respond(w, 500, map[string]string{"error": "database error"})
+		s.respondOAuthError(w, 500, "创建登录会话失败，请返回登录页重试。", "database error")
 		return
 	}
 	s.setCookie(w, secret)
 	s.Store.Audit(r.Context(), user.ID, "", user.ID, "auth.github_login", "ok")
 	http.Redirect(w, r, s.OAuth.PublicURL, http.StatusFound)
+}
+
+func (s *Server) oauthHomeURL() string {
+	trimmed := strings.TrimRight(s.OAuth.PublicURL, "/")
+	if trimmed == "" {
+		return "/"
+	}
+	return trimmed + "/"
+}
+
+func (s *Server) respondOAuthError(w http.ResponseWriter, status int, message, detail string) {
+	home := html.EscapeString(s.oauthHomeURL())
+	safeMsg := html.EscapeString(message)
+	safeDetail := html.EscapeString(detail)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GitHub 登录未完成 · SinthMux</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f2f5f2;color:#14221b}main{width:min(420px,100%%);padding:28px 24px;border-radius:16px;background:#fff;border:1px solid rgba(24,52,38,.12);box-shadow:0 16px 48px rgba(0,0,0,.08);text-align:center}h1{margin:0 0 10px;font-size:20px}p{margin:0 0 14px;color:#526359;font-size:14px;line-height:1.6}code{display:inline-block;margin-bottom:20px;padding:4px 8px;border-radius:6px;background:#f4f7f5;color:#c93b42;font-size:12px}.actions{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}a{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:0 16px;border-radius:8px;text-decoration:none;font-size:13px;font-weight:600}.primary{background:#1d7a59;color:#fff}.secondary{border:1px solid rgba(24,52,38,.18);color:#14221b;background:#fff}@media (prefers-color-scheme:dark){body{background:#0c1210;color:#eef5f0}main{background:#151e1a;border-color:rgba(210,238,222,.12)}p{color:#98ab9f}code{background:#1b2722;color:#ff9a9e}.primary{background:#6ce0a6;color:#0c1210}.secondary{border-color:rgba(210,238,222,.18);color:#eef5f0;background:#1b2722}}</style></head><body><main><h1>GitHub 登录未完成</h1><p>%s</p><code>%s</code><div class="actions"><a class="primary" href="%s">返回登录页</a><a class="secondary" href="/api/v1/auth/github/start">重试 GitHub 登录</a></div></main></body></html>`, safeMsg, safeDetail, home)
 }
 
 // doWithRetry runs a GitHub call up to three times, backing off between

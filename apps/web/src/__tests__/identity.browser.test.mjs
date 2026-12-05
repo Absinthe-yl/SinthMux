@@ -298,3 +298,190 @@ for (const failure of [503, "network"]) {
     await noOldCache(page, "设备A");
   });
 }
+
+test("Known-6b & Known-6c: 401 前不闪现 Hub 在线或正在加载设备；点击我是管理员后帮助区在视口内可见", async (t) => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 700 } });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.addInitScript(installServer, { holds: ["GET /api/v1/auth/me"] });
+  await page.addInitScript(() => {
+    window.__flashes = [];
+    const obs = new MutationObserver(() => {
+      const text = document.body?.innerText ?? "";
+      if (text.includes("Hub 在线") || text.includes("正在加载设备")) {
+        window.__flashes.push(text);
+      }
+    });
+    document.addEventListener("DOMContentLoaded", () => {
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+  });
+  await page.route("**/*", async (route) => {
+    const { pathname, hostname } = new URL(route.request().url());
+    if (hostname !== "sinthmux.test") throw new Error("禁止访问外部网络");
+    if (pathname === "/") return route.fulfill({ contentType: "text/html", body: '<!doctype html><html><head><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script src="/app.js"></script></body></html>' });
+    if (pathname === "/app.js") return route.fulfill({ contentType: "text/javascript", body: bundle });
+    if (pathname === "/app.css") return route.fulfill({ contentType: "text/css", body: styles });
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto("http://sinthmux.test");
+  await page.waitForFunction(() => window.__server.pending.length >= 1);
+  assert.deepEqual(await page.evaluate(() => window.__flashes), [], "auth/me 返回 401 前不得闪现 Hub 在线或正在加载设备");
+  await page.evaluate(() => window.__server.release());
+  await page.locator("#login-token").waitFor();
+
+  await page.getByRole("button", { name: "我是管理员", exact: true }).click();
+  await page.locator(".login-help").waitFor();
+  const helpBox = await page.locator(".login-help").boundingBox();
+  assert.ok(helpBox && helpBox.height > 50, "login-help should render with non-zero height");
+  assert.ok(helpBox.y + helpBox.height <= 705, `login-help bottom (${helpBox.y + helpBox.height}) should be visible inside 700px viewport`);
+});
+
+test("Known-4: 我的登录令牌 -> 新建令牌可正常弹窗、校验、创建并反复打开", async (t) => {
+  const page = await pageFor(t);
+  await login(page, "A");
+  await page.getByRole("button", { name: "登录令牌", exact: true }).click();
+  await page.getByTestId("open-create-token").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.waitFor();
+  assert.equal(await page.locator("dialog[open]").count(), 1);
+  await dialog.getByRole("textbox").fill("   ");
+  await page.getByTestId("dialog-confirm").click();
+  await dialog.getByText("请输入名称").waitFor();
+  await dialog.getByRole("textbox").fill("测试令牌");
+  await page.getByTestId("dialog-confirm").click();
+  await dialog.waitFor({ state: "hidden" });
+  await page.locator(".secret-panel").waitFor();
+  await page.getByTestId("open-create-token").click();
+  await dialog.waitFor();
+  await page.getByTestId("dialog-cancel").click();
+  await dialog.waitFor({ state: "hidden" });
+});
+
+test("Known-5 & R1-10: 批量关闭 503 离线保留完成按钮并清理过期错误；取消表单与单关闭错误不残留", async (t) => {
+  const page = await pageFor(t);
+  await login(page, "A");
+  await page.getByTestId("toggle-设备A").click();
+  await page.getByTestId("session-会话A").waitFor();
+
+  // R1-10a: Create form validation error clears on Cancel
+  await page.getByRole("button", { name: "新建会话", exact: true }).click();
+  await page.locator(".create-form input").fill("bad name!");
+  await page.locator(".create-form button[type='submit']").click();
+  await page.locator(".sessions .notice.error").waitFor();
+  await page.locator(".create-form .subtle-button").click();
+  assert.equal(await page.locator(".sessions .notice.error").count(), 0, "取消新建表单后错误提示应清除");
+
+  // R1-10b: Single close 503 error only shows inside ActionDialog, not duplicated at panel top
+  await page.evaluate(() => { window.__server.deleteSessionFailure = { status: 503, error: "connector is offline" }; });
+  await page.locator(".delete-button").click();
+  await page.getByRole("dialog").waitFor();
+  await page.getByTestId("dialog-confirm").click();
+  await page.getByRole("dialog").locator(".dialog-error").waitFor();
+  assert.equal(await page.locator(".sessions .notice.error").count(), 0, "单会话关闭弹窗报错不应在面板顶部重复出现");
+  await page.getByTestId("dialog-cancel").click();
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+
+  // Known-5: Batch close encounters 503 + device offline -> 完成 button remains visible, clears batchErrors, and recovery clears stale errors
+  await page.getByTestId("batch-toggle").click();
+  await page.getByTestId("batch-select-all").check();
+  await page.getByTestId("batch-close").click();
+  await page.getByTestId("dialog-confirm").click();
+  await page.locator(".batch-error").waitFor();
+  await page.evaluate(() => {
+    window.__server.deviceOnline = false;
+    return Promise.all(window.__clients.map((client) => client.refetchQueries({ queryKey: ["devices"], type: "active" })));
+  });
+  await page.getByText("设备离线", { exact: true }).waitFor();
+  assert.equal(await page.getByTestId("batch-toggle").isVisible(), true, "设备离线时批量模式的完成按钮仍应可见");
+  assert.equal(await page.getByTestId("batch-toggle").innerText(), "完成");
+  await page.getByTestId("batch-toggle").click();
+  assert.equal(await page.locator(".batch-bar").count(), 0);
+  assert.equal(await page.locator(".batch-error").count(), 0, "退出批量模式后应清除残留的 connector is offline");
+
+  // Also verify device recovery clears batchErrors if batch mode remained open
+  await page.evaluate(() => {
+    window.__server.deviceOnline = true;
+    return Promise.all(window.__clients.map((client) => client.refetchQueries({ queryKey: ["devices"], type: "active" })));
+  });
+  await page.getByTestId("batch-toggle").waitFor();
+  await page.getByTestId("batch-toggle").click();
+  await page.getByTestId("batch-select-all").check();
+  await page.getByTestId("batch-close").click();
+  await page.getByTestId("dialog-confirm").click();
+  await page.locator(".batch-error").waitFor();
+  await page.evaluate(() => {
+    window.__server.deviceOnline = false;
+    return Promise.all(window.__clients.map((client) => client.refetchQueries({ queryKey: ["devices"], type: "active" })));
+  });
+  await page.getByText("设备离线", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.__server.deviceOnline = true;
+    return Promise.all(window.__clients.map((client) => client.refetchQueries({ queryKey: ["devices"], type: "active" })));
+  });
+  await page.waitForFunction(() => document.querySelectorAll(".batch-error").length === 0);
+});
+
+test("R1-11: 成员/令牌面板支持加载、错误重试与空状态；切换空间清理 secret", async (t) => {
+  const page = await pageFor(t);
+  await login(page, "A");
+
+  await page.evaluate(() => {
+    window.__server.membersFailure = 500;
+    window.__server.tokensFailure = 503;
+  });
+  await page.getByRole("button", { name: "成员", exact: true }).click();
+  await page.getByTestId("members-panel").getByText(/加载成员失败/).waitFor();
+  await page.getByRole("button", { name: "登录令牌", exact: true }).click();
+  await page.getByTestId("tokens-panel").getByText(/加载令牌失败/).waitFor();
+
+  await page.evaluate(() => {
+    window.__server.membersFailure = null;
+    window.__server.tokensFailure = null;
+    window.__server.emptyMembers = true;
+    window.__server.emptyTokens = true;
+  });
+  await page.getByTestId("members-panel").getByRole("button", { name: "重试" }).click();
+  await page.getByTestId("members-panel").getByText("暂无成员").waitFor();
+  await page.getByTestId("tokens-panel").getByRole("button", { name: "重试" }).click();
+  await page.getByTestId("tokens-panel").getByText(/暂无登录令牌/).waitFor();
+
+  await page.getByRole("button", { name: "添加设备", exact: true }).click();
+  await page.getByRole("dialog").getByRole("textbox").fill("dev-1");
+  await page.getByTestId("dialog-confirm").click();
+  await page.locator(".secret-panel").waitFor();
+  await page.getByRole("combobox", { name: "当前空间" }).selectOption("extra-A");
+  assert.equal(await page.locator(".secret-panel").count(), 0, "切换空间后旧空间的 secret 面板应清除");
+});
+
+test("M3 patch: 首次 /api/v1/system/status 返回 503 立即渲染 Hub 离线 PendingWorkspace 而非 ~8s 白屏", async (t) => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  t.after(() => assert.deepEqual(errors, [], "浏览器不得出现未处理错误"));
+
+  await page.addInitScript(installServer, { statusFailure: 503 });
+  await page.route("**/*", async (route) => {
+    const { pathname, hostname } = new URL(route.request().url());
+    if (hostname !== "sinthmux.test") throw new Error("禁止访问外部网络");
+    if (pathname === "/") return route.fulfill({ contentType: "text/html", body: '<!doctype html><html><head><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script src="/app.js"></script></body></html>' });
+    if (pathname === "/app.js") return route.fulfill({ contentType: "text/javascript", body: bundle });
+    if (pathname === "/app.css") return route.fulfill({ contentType: "text/css", body: styles });
+    return route.fulfill({ status: 204 });
+  });
+
+  const start = Date.now();
+  await page.goto("http://sinthmux.test");
+  await page.getByText("Hub 离线", { exact: true }).waitFor({ timeout: 1500 });
+  await page.getByText("正在加载设备", { exact: true }).waitFor({ timeout: 1500 });
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed < 1500, `expected prompt PendingWorkspace render on 503 status, took ${elapsed}ms`);
+
+  // Recover on next poll and verify login page mounts
+  await page.evaluate(() => { window.__server.statusFailure = null; });
+  await page.locator("#login-token").waitFor({ timeout: 7000 });
+});
